@@ -186,19 +186,41 @@ def parse_routes(raw, default_stream):
     return out
 
 
+def _normalize_alias_host(value):
+    """Strip a trailing dot and a `:port` suffix for alias matching. IPv6 is
+    handled when bracketed; a bare IPv6 address is returned unchanged. Never
+    raises."""
+    text = str(value or "").strip().rstrip(".")
+    if not text:
+        return ""
+    if text.startswith("["):
+        end = text.find("]")
+        if end > 0:
+            return text[1:end]
+    if text.count(":") == 1:
+        host, port = text.rsplit(":", 1)
+        if host and port.isdigit():
+            return host.rstrip(".")
+    return text
+
+
 def parse_host_aliases(raw):
     """Validate `NUNCIO_HOST_ALIASES` ({"10.0.0.17": "office-switch"}).
-    Raises ValueError."""
+    Keys are lower-cased and a `:port`/trailing dot is stripped, so a Grafana
+    `instance` like `10.13.37.4:19999` matches `10.13.37.4`. Raises ValueError."""
     if not isinstance(raw, dict):
         raise ValueError("must be a JSON object of host -> log host name")
     if len(raw) > _MAX_ALIASES:
         raise ValueError(f"holds {len(raw)} aliases; at most {_MAX_ALIASES} are allowed")
     out = {}
     for k, v in raw.items():
-        if not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip() \
-                or len(k) > _MAX_VALUE_LEN or len(v) > _MAX_VALUE_LEN:
+        if not isinstance(k, str) or not isinstance(v, str):
             raise ValueError("every alias must map a non-empty string to a non-empty string")
-        out[k.strip()] = v.strip()
+        key = _normalize_alias_host(k).lower()
+        value = _normalize_alias_host(v)
+        if not key or not value or len(key) > _MAX_VALUE_LEN or len(value) > _MAX_VALUE_LEN:
+            raise ValueError("every alias must map a non-empty string to a non-empty string")
+        out[key] = value
     return out
 
 
@@ -259,7 +281,11 @@ class OpenObserveClient:
         # Subject-targeted routes (see query_routed). All optional: with none
         # configured nothing below changes the generated SQL.
         self._routes = list(routes or [])
-        self._host_aliases = dict(host_aliases or {})
+        self._host_aliases = {
+            _normalize_alias_host(k).lower(): _normalize_alias_host(v)
+            for k, v in dict(host_aliases or {}).items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
         self._exclude_units = tuple(u.lower() for u in (exclude_units or ()))
         self._host_domains = tuple(host_domains or ())
         self._budget_s = float(budget_s) if budget_s else None
@@ -396,10 +422,10 @@ class OpenObserveClient:
         return None
 
     def _alias(self, host):
-        h = real_host(host)
+        h = _normalize_alias_host(real_host(host))
         if not h:
             return None
-        return self._host_aliases.get(h) or self._host_aliases.get(h.lower()) or h
+        return self._host_aliases.get(h.lower()) or h
 
     def query_routed(self, alert, host, unit, window_s=900):
         """(lines newest-last, label) for the alert. Routes are tried in

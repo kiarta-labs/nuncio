@@ -71,11 +71,30 @@ def test_enriched_envelope_carries_presentation_fields(store):
     env = d.sent[0]
     assert env.tier == "p0" and env.state == "firing" and env.source == "grafana"
     assert env.group == "web-1"
-    assert env.link == "https://n.example.com/alert/grafana%3Aabc%2Ffiring%2F1"
+    short_code = store.get_short_code(key)
+    assert short_code is not None and len(short_code) == 6
+    assert env.link == f"https://n.example.com/{short_code}"
     assert env.alert_id == fingerprint(ALERT)
     assert env.subtitle.startswith("P0 · firing · grafana")
+    assert env.brief_title == "❗ web-1 — nginx"
+    assert env.brief_subtitle == ""
+    assert env.brief_text == (
+        "Likely: an exhausted worker pool.\n"
+        "Next: check worker count.")
     assert env.brief_md.startswith("**Issue:** nginx on web-1")
     assert "[Open alert](" in env.brief_md
+
+
+def test_enriched_envelope_survives_short_code_lookup_failure(store, monkeypatch):
+    eng, d = make(store, LLM(GOOD), public_url="https://n.example.com")
+    key = "grafana:abc/firing/1"
+    persist(store, key, ALERT, "raw")
+    monkeypatch.setattr(
+        store, "get_short_code",
+        lambda _key: (_ for _ in ()).throw(RuntimeError("store hiccup")))
+    out = eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert out == "enriched"
+    assert d.sent[0].link == "https://n.example.com/alert/grafana%3Aabc%2Ffiring%2F1"
 
 
 def test_enriched_envelope_without_public_url_has_no_link(store):
@@ -96,8 +115,12 @@ def test_raw_fallback_headline_uses_display_name_and_clean_summary(store):
     assert "web-1/nginx" in env.headline
     assert env.summary == "upstream timed out"
     assert env.tier == "p0"
+    assert env.brief_title == "❗ web-1 — nginx"
+    assert env.brief_text.splitlines()[0] == "[enrichment unavailable]"
     assert env.brief_md.splitlines()[0] == "_enrichment unavailable_"
-    assert env.link.endswith("/alert/k2")
+    short_code = store.get_short_code("k2")
+    assert short_code is not None and len(short_code) == 6
+    assert env.link == f"https://n.example.com/{short_code}"
 
 
 def test_raw_fallback_without_alert_reads_store_metadata(store):

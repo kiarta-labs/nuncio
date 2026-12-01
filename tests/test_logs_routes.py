@@ -123,6 +123,11 @@ def test_parse_routes_rejects_bad_input(bad):
 
 def test_parse_aliases_and_exclude_units():
     assert parse_host_aliases({"10.0.0.17": "office-switch"}) == {"10.0.0.17": "office-switch"}
+    assert parse_host_aliases({
+        "10.0.0.17:9100": "office-switch",
+        "Host.:9100": "gw.",
+        "[::1]:9100": "localhost",
+    }) == {"10.0.0.17": "office-switch", "host": "gw", "::1": "localhost"}
     for bad in (["a"], {"a": 1}, {"a": ""}, {1: "a"}):
         with pytest.raises(ValueError):
             parse_host_aliases(bad)
@@ -305,6 +310,15 @@ def test_host_route_accepts_only_a_discovered_value_and_applies_aliases():
     c = client(fake, {"name": "hosts", "match": "@host", "stream": "syslog", "field": "host"},
                host_aliases={"10.0.0.17": "office-switch"})
     lines, label = routed(c, {"host": "10.0.0.17", "service": "poe"})
+    assert lines == ["port flap"] and label == "syslog host=office-switch"
+
+
+def test_host_route_alias_strips_a_port_from_the_alert_host():
+    fake = Fake(rows={"host = 'office-switch'": [{"message": "port flap"}]},
+                distinct={"host": ["office-switch", "gw"]})
+    c = client(fake, {"name": "hosts", "match": "@host", "stream": "syslog", "field": "host"},
+               host_aliases={"10.0.0.17:9100": "office-switch"})
+    lines, label = routed(c, {"host": "10.0.0.17:9100", "service": "poe"})
     assert lines == ["port flap"] and label == "syslog host=office-switch"
 
 

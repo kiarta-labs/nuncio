@@ -488,6 +488,40 @@ def test_alert_detail_route_handles_keys_containing_slashes(live_server):
     assert row["key"].encode() in body
 
 
+def test_short_route_returns_html_for_known_code(live_server):
+    app, store, base = live_server
+    assert app.ingest("checkmk", notify(1)) == 200
+    key = "checkmk:host01/sonarr/1/PROBLEM/1"
+    assert _wait_until(lambda: store.get_short_code(key) is not None)
+    code = store.get_short_code(key)
+    status, body, headers = _get(base + "/" + code)
+    assert status == 200
+    assert "text/html" in headers.get("Content-Type", "")
+    assert key.encode() in body
+
+
+def test_short_route_is_case_insensitive(live_server):
+    app, store, base = live_server
+    assert app.ingest("checkmk", notify(1)) == 200
+    key = "checkmk:host01/sonarr/1/PROBLEM/1"
+    assert _wait_until(lambda: store.get_short_code(key) is not None)
+    status, _body, _headers = _get(base + "/" + store.get_short_code(key).lower())
+    assert status == 200
+
+
+def test_short_route_unknown_404s(live_server):
+    _app, _store, base = live_server
+    status, _body, _headers = _get(base + "/7K3M9Q")
+    assert status == 404
+
+
+def test_short_route_does_not_shadow_fixed_routes(live_server):
+    _app, _store, base = live_server
+    assert _get(base + "/health")[0] == 200
+    assert _get(base + "/metrics")[0] == 200
+    assert _get(base + "/settings")[0] == 200
+
+
 def test_dashboard_end_to_end_never_leaks_a_secret(live_server):
     # The hardest rule: ingest a real secret, let it flow through the whole
     # pipeline (redact -> persist -> engine -> store), then fetch every

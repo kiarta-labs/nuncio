@@ -117,7 +117,7 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_APPRISE_URL` | `""` | Apprise gateway notify URL (`/notify/<key>`, optionally `?tag=<tag>`). Don't embed credentials; use the two settings below. |
 | `NUNCIO_APPRISE_USER` | `""` | Apprise API login user, sent as HTTP Basic auth, for an API that requires a login. |
 | `NUNCIO_APPRISE_PASSWORD` | `""` | Apprise API login password. |
-| `NUNCIO_APPRISE_FORMAT` | `""` | `text`, `markdown` or `html`, sent as the payload `format`. Empty = omitted. `markdown` also makes brief Apprise messages carry the structured markdown brief (issue, likely cause, next check, link) instead of the 120-char summary. |
+| `NUNCIO_APPRISE_FORMAT` | `""` | `text`, `markdown` or `html`, sent as the payload `format`. Empty = omitted. `text` uses the plain-text brief (short title, recurrence-only subtitle, `Likely:`/`Next:`, no Markdown/URL); `markdown` uses the structured markdown brief (issue, likely cause, next check, link). Bark should use `text`: its banner does not preserve Markdown. |
 | `NUNCIO_APPRISE_TIER_TAG` | `false` | When true and the alert has a routing tier, send the tier as the payload `tag` and drop any `tag` from the URL query. Apprise API prefers a body `tag` over the URL's `?tag=`. |
 | `NUNCIO_APPRISE_FALLBACK_TAG` | `""` | Tag for the one-shot retry when a tier-tagged send is definitively not delivered (HTTP error such as 424 "no URL matched that tag", or 204). Empty = the URL's own `?tag=`, else untagged. A timeout is never retried. |
 | `NUNCIO_APPRISE_TEMPLATE` | `false` | Send `template: {group, subtitle, click, id}` from the envelope. Values are sanitised for Apprise API (control characters and line separators become spaces, whitespace is collapsed, at most 1024 characters, empty values omitted). A send that carried a template and is refused is retried once without it (see DELIVERY.md) for Apprise setups that map them to a push service's grouping, subtitle, click-through URL and id. |
@@ -158,9 +158,9 @@ Where a tier comes from, highest priority first: the alert payload (generic: `ti
 | `NUNCIO_TIER_DEFAULT` | `""` | Tier given to alerts that arrive without one. |
 | `NUNCIO_TIER_RECOVERY` | `""` | Tier forced onto recoveries (severity `ok`), whatever tier they carried. |
 | `NUNCIO_TIER_CHANNELS` | `""` | JSON object `{"<tier>": ["<channel>", ...]}` choosing which `NUNCIO_DELIVERY` channels receive each tier. The key `"*"` is the default for empty or unknown tiers. Unset = every channel. A channel not listed in `NUNCIO_DELIVERY` is ignored with a startup warning. A tier whose list leaves no configured channel falls back to every channel (never lose an alert) and is counted in `nuncio_tier_policy_empty_total`. |
-| `NUNCIO_PUBLIC_URL` | `""` | Base URL of this service, e.g. `https://nuncio.example.com`. When set, each alert carries a link `<url>/alert/<key>` (used in the markdown brief and the Apprise `click` template field). |
+| `NUNCIO_PUBLIC_URL` | `""` | Base URL of this service, e.g. `https://nuncio.example.com`. When set, each alert carries a link: `<url>/<short_code>` when a 6-char code is available, else `<url>/alert/<key>` (used in the markdown brief and the Apprise `click` template field). The short route is served by `GET /<code>`; old `/alert/<key>` links keep working. |
 
-Each delivered alert also carries a stable push-safe id (the alert fingerprint, else a hash of its key; only `[A-Za-z0-9_-]`), a grouping label (real host, else category, else source), and a one-line subtitle such as `P0 · firing · grafana · 3rd in 1h`.
+Each delivered alert also carries a stable push-safe id (the alert fingerprint, else a hash of its key; only `[A-Za-z0-9_-]`), a grouping label (host recovered from `host`/`service`, else category, else source), and a one-line subtitle. Brief channels use `brief_subtitle` — recurrence only (`2nd in 48h`); full channels keep the richer `P0 · firing · grafana · 2nd in 48h` subtitle.
 
 Metrics: `nuncio_delivery_total{channel,tier,outcome}` (`outcome` is `ok` or `fail`), `nuncio_tier_invalid_total`, `nuncio_tier_fallback_total`, `nuncio_tier_policy_empty_total`.
 
@@ -320,7 +320,7 @@ By default the log collector text-matches the alert's host and unit across the w
 | Variable | Default | Description |
 |---|---|---|
 | `NUNCIO_LOGS_ROUTES` | `""` | JSON list of routes, tried in order. The first route that returns rows supplies the "Recent logs" section; if none does, the normal text query runs. See below. |
-| `NUNCIO_HOST_ALIASES` | `""` | JSON object mapping a host as the alert names it to the name the logs use, e.g. `{"10.0.0.17": "office-switch"}`. Applied to the host before route matching only; display and correlation keep the original host. |
+| `NUNCIO_HOST_ALIASES` | `""` | JSON object mapping a host as the alert names it to the name the logs use, e.g. `{"10.0.0.17": "office-switch"}`. Keys are lower-cased and a `:port` suffix or trailing dot is stripped before matching (`10.13.37.4:19999` matches `10.13.37.4`; IPv6 `[::1]:9100` matches `::1`). Applied to the host before route matching only; display and correlation keep the original host. |
 | `NUNCIO_LOGS_EXCLUDE_UNITS` | `""` | Comma-separated unit (container) names to leave out of the text query and out of routes against the configured stream, e.g. `grafana,gatus,apprise`: monitoring pipeline containers that echo every alert back. Rows with no unit value are kept. Never applied when the alert's own subject is one of the excluded units. |
 
 A route is an object:

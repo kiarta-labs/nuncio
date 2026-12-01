@@ -33,7 +33,8 @@ from nuncio.bundle import assemble_bundle
 from nuncio.circuit import CircuitBreaker
 from nuncio.deadline import Deadline, run_bounded
 from nuncio.envelope import (
-    Envelope, best_display_name, build_brief_md_raw, build_detail_html, build_headline, build_link,
+    Envelope, best_display_name, build_brief_md_raw, build_brief_subtitle,
+    build_brief_text_raw, build_brief_title, build_detail_html, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
     severity_to_notify_type,
 )
@@ -500,6 +501,7 @@ class Engine:
                 entity=entity,
                 **self._presentation(key, alert, compute_fingerprint(alert)),
                 header=f"Severity: {sev_word}\nAffected: {entity}",
+                value=alert.get("value") or "",
             )
             if sections_red:
                 try:
@@ -814,12 +816,17 @@ class Engine:
         empty defaults, never an exception."""
         try:
             a = alert if isinstance(alert, dict) else {}
+            short_code = ""
+            try:
+                short_code = self.store.get_short_code(key) or ""
+            except Exception:
+                pass  # a store hiccup must never cost the link/alert
             return {
                 "tier": normalize_tier(a.get("tier")) or "",
                 "state": str(a.get("state") or ""),
                 "source": str(a.get("source") or ""),
                 "group": group_for(a),
-                "link": build_link(self.public_url, key),
+                "link": build_link(self.public_url, key, short_code),
                 "alert_id": make_alert_id(key, fp),
             }
         except Exception:
@@ -1565,6 +1572,10 @@ class Engine:
                                         recurrence_text(count, label)),
                 brief_md=build_brief_md_raw(safe, pres.get("link", ""), unavailable=marker,
                                             entity=entity, host=host, service=service),
+                brief_title=build_brief_title(
+                    severity, host, service, entity=entity, summary=summary),
+                brief_subtitle=build_brief_subtitle(recurrence_text(count, label)),
+                brief_text=build_brief_text_raw(safe, unavailable=marker),
                 **pres,
             )
         except Exception:

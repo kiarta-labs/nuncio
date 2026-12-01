@@ -8,6 +8,22 @@ def test_ntfy_priority_table_is_the_same_object_as_envelope_severity_priority():
     assert ntfy._PRIORITY is SEVERITY_PRIORITY
 
 
+# --- build_link: short code preference (2026-12-02) ---
+
+def test_build_link_prefers_the_short_code():
+    assert env_mod.build_link("https://nuncio.kirits.net", "grafana:x/y", "7K3M9Q") \
+        == "https://nuncio.kirits.net/7K3M9Q"
+
+
+def test_build_link_falls_back_to_the_long_key_without_a_code():
+    assert env_mod.build_link("https://nuncio.kirits.net", "grafana:x/y", "") \
+        == "https://nuncio.kirits.net/alert/grafana%3Ax%2Fy"
+
+
+def test_build_link_empty_without_a_public_url():
+    assert env_mod.build_link("", "grafana:x/y", "7K3M9Q") == ""
+
+
 # --- severity_to_notify_type ---
 
 def test_severity_to_notify_type_known_values():

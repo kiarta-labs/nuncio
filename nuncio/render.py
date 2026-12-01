@@ -8,8 +8,10 @@ markers are part of the fail-safe invariant, not cosmetics.
 from dataclasses import replace as _dc_replace
 
 from nuncio.envelope import (
-    Envelope, _EVIDENCE_LABELS, build_brief_md_enriched, build_detail_html, build_headline,
-    build_subtitle, recurrence_text, severity_to_notify_type,
+    Envelope, _EVIDENCE_LABELS, build_brief_md_enriched, build_brief_subtitle,
+    build_brief_text_enriched, build_brief_text_raw, build_brief_title,
+    build_detail_html, build_headline, build_subtitle, recurrence_text,
+    severity_to_notify_type,
 )
 
 RAW_FALLBACK_MARKER = "[enrichment unavailable]"
@@ -58,7 +60,8 @@ def _evidence_appendix(sections_red, evidence_max_bytes):
 def build_envelope(enrichment_text, red_raw, severity="unknown", host="", service="",
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
-                    tier="", state="", source="", group="", link="", alert_id="") -> Envelope:
+                    tier="", state="", source="", group="", link="", alert_id="",
+                    value="") -> Envelope:
     """Build the one Envelope delivered for an alert.
 
     `enrichment_text` is the (already knowledge-garnished, if applicable)
@@ -100,6 +103,12 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         link=link or "", alert_id=alert_id or "",
         subtitle=build_subtitle(tier, state, source, recurrence_text(recurrence_count, window_label)),
         brief_md=build_brief_md_enriched(enrichment_text, link or ""),
+        brief_title=build_brief_title(
+            severity, host, service, value=value, entity=entity, summary=summary),
+        brief_subtitle=build_brief_subtitle(
+            recurrence_text(recurrence_count, window_label)),
+        brief_text=(build_brief_text_raw(red_raw, unavailable=True) if marker
+                    else build_brief_text_enriched(enrichment_text, severity=severity)),
     )
     if detail_html is None:
         try:
