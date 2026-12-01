@@ -105,6 +105,8 @@ class Alertmanager(SourceAdapter):
                 # labels/annotations come straight from arbitrary JSON -- coerce
                 # defensively (see SourceAdapter._coerce_str_fields).
                 self._coerce_str_fields(alert)
+                if labels.get("tier") not in (None, ""):
+                    alert["tier"] = str(labels["tier"])  # validated at ingest
                 key = f"{self.name}:{fp}/{status}/{starts}"
                 raw = (f"[{status.upper()}] {host}"
                        + (f" / {service}" if service else "")

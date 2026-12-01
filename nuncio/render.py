@@ -5,8 +5,11 @@ The raw alert is ALWAYS embedded verbatim in an enriched message's detail;
 the fallback ALWAYS carries the [enrichment unavailable] marker. These
 markers are part of the fail-safe invariant, not cosmetics.
 """
+from dataclasses import replace as _dc_replace
+
 from nuncio.envelope import (
-    Envelope, _EVIDENCE_LABELS, build_detail_html, build_headline, severity_to_notify_type,
+    Envelope, _EVIDENCE_LABELS, build_brief_md_enriched, build_detail_html, build_headline,
+    build_subtitle, recurrence_text, severity_to_notify_type,
 )
 
 RAW_FALLBACK_MARKER = "[enrichment unavailable]"
@@ -54,7 +57,8 @@ def _evidence_appendix(sections_red, evidence_max_bytes):
 
 def build_envelope(enrichment_text, red_raw, severity="unknown", host="", service="",
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
-                    sections_red=None, evidence_max_bytes=32000, entity=None, header=None) -> Envelope:
+                    sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
+                    tier="", state="", source="", group="", link="", alert_id="") -> Envelope:
     """Build the one Envelope delivered for an alert.
 
     `enrichment_text` is the (already knowledge-garnished, if applicable)
@@ -71,6 +75,10 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
     composition; `header` (pre-rendered "Severity:/Affected:" block) is
     prepended to `detail` AFTER summary/headline are derived from the
     enrichment text, so the terse legs keep reading the issue first line.
+
+    Presentation: `tier`/`state`/`source`/`group`/`link`/`alert_id` ride the
+    envelope as given ("" when unknown); the subtitle (tier, state, source,
+    recurrence) and the markdown brief are derived here.
     """
     enrichment_text = enrichment_text or ""
     summary = _first_line(enrichment_text)
@@ -88,6 +96,10 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         severity=severity, host=host or "", service=service or "",
         headline=headline, summary=summary, detail=detail,
         detail_html=None, notify_type=severity_to_notify_type(severity), marker=marker,
+        tier=tier or "", state=state or "", source=source or "", group=group or "",
+        link=link or "", alert_id=alert_id or "",
+        subtitle=build_subtitle(tier, state, source, recurrence_text(recurrence_count, window_label)),
+        brief_md=build_brief_md_enriched(enrichment_text, link or ""),
     )
     if detail_html is None:
         try:
@@ -95,8 +107,4 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                                              cap_bytes=evidence_max_bytes)
         except Exception:
             detail_html = None
-    return Envelope(
-        severity=envelope.severity, host=envelope.host, service=envelope.service,
-        headline=envelope.headline, summary=envelope.summary, detail=envelope.detail,
-        detail_html=detail_html, notify_type=envelope.notify_type, marker=envelope.marker,
-    )
+    return _dc_replace(envelope, detail_html=detail_html)

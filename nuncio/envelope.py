@@ -11,9 +11,12 @@ Every public function is
 wrapped so degenerate/garbage input degrades to a safe default rather than
 raising -- a formatting bug here must never be able to strand an alert.
 """
+import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass
 from html import escape as _html_escape
+from urllib.parse import quote as _url_quote
 
 from nuncio.model import real_host
 
@@ -119,6 +122,19 @@ class Envelope:
     detail_html: "str | None" = None
     notify_type: str = "3"
     marker: bool = False
+    # Presentation fields, all optional (""): a routing tier, the source's
+    # short lifecycle word, the source adapter, a grouping label, a link back
+    # to the alert page, a stable push-safe id, a one-line subtitle, and a
+    # markdown brief for channels that render markdown. Defaults keep every
+    # existing construction working.
+    tier: str = ""
+    state: str = ""
+    source: str = ""
+    group: str = ""
+    link: str = ""
+    alert_id: str = ""
+    subtitle: str = ""
+    brief_md: str = ""
 
 
 def _truncate(s, limit):
@@ -306,3 +322,265 @@ def build_detail_html(envelope, sections_red=None, cap_bytes=32000) -> str:
         return html
     except Exception:
         return ""
+
+
+# --- presentation helpers (pure; never raise) ---
+
+_ALERT_ID_BAD = re.compile(r"[^A-Za-z0-9_-]")
+_ALERT_ID_MAX = 64
+_SUBTITLE_MAX = 80
+_BRIEF_MD_MAX = 600
+_BRIEF_MD_RAW_LINES = 3
+
+
+def make_alert_id(key, fingerprint=None) -> str:
+    """A stable id safe for push services that restrict ids to
+    [A-Za-z0-9_-]: the alert fingerprint when known (sanitized), else the
+    first 16 hex chars of sha1(key). At most 64 chars."""
+    try:
+        cleaned = _ALERT_ID_BAD.sub("", str(fingerprint or ""))[:_ALERT_ID_MAX]
+        if cleaned:
+            return cleaned
+        return hashlib.sha1(str(key or "").encode("utf-8", errors="ignore")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
+def build_link(public_url, key) -> str:
+    """`<public_url>/alert/<quoted key>`, or "" when no public URL is set."""
+    try:
+        base = str(public_url or "").strip().rstrip("/")
+        if not base or not key:
+            return ""
+        return f"{base}/alert/{_url_quote(str(key), safe='')}"
+    except Exception:
+        return ""
+
+
+def recurrence_text(count, window_label) -> str:
+    """"3rd in 1h" for a repeat, "" for a first occurrence."""
+    try:
+        if count and int(count) > 1 and window_label:
+            return f"{_ordinal(count)} in {window_label}"
+    except Exception:
+        pass
+    return ""
+
+
+def build_subtitle(tier, state, source, recurrence="") -> str:
+    """Non-empty parts of [TIER upper-cased, state, source, recurrence]
+    joined with " · ", at most 80 chars."""
+    try:
+        parts = [str(p).strip() for p in (str(tier or "").upper(), state, source, recurrence)
+                 if p and str(p).strip()]
+        text = " · ".join(parts)
+        if len(text) > _SUBTITLE_MAX:
+            text = text[:_SUBTITLE_MAX - 1].rstrip() + "…"
+        return text
+    except Exception:
+        return ""
+
+
+def group_for(alert) -> str:
+    """Grouping label: the real host, else the category, else the source."""
+    try:
+        d = alert if isinstance(alert, dict) else {}
+        for v in (real_host(d.get("host")), d.get("category"), d.get("source")):
+            if v and str(v).strip():
+                return str(v).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _cap_lines(lines, link_line):
+    """Join `lines` (+ the link line), dropping trailing body lines until the
+    result fits _BRIEF_MD_MAX; a lone oversized first line is cut."""
+    body = list(lines)
+    while True:
+        text = "\n".join(body + ([link_line] if link_line else []))
+        if len(text) <= _BRIEF_MD_MAX:
+            return text
+        if len(body) > 1:
+            body.pop()
+            continue
+        room = _BRIEF_MD_MAX - (len(link_line) + 1 if link_line else 0)
+        if room < 20:
+            return body[0][:_BRIEF_MD_MAX - 1] + "…"
+        body[0] = body[0][:room - 1].rstrip() + "…"
+
+
+def build_brief_md_enriched(enrichment_text, link="") -> str:
+    """Markdown brief for an enriched alert: **Issue:** (first line), then
+    **Likely cause:** and **Next:** (the first check) parsed from the
+    enrichment's fixed lead-ins; when neither is present, the next two
+    non-empty lines instead. `[Open alert](link)` closes it. Content after a
+    `---` separator (knowledge guidance) is never included."""
+    try:
+        lines = []
+        for ln in str(enrichment_text or "").splitlines():
+            ln = ln.strip()
+            if ln.startswith("---"):
+                break
+            if ln:
+                lines.append(ln)
+        if not lines:
+            return ""
+        out = [f"**Issue:** {lines[0]}"]
+        rest = lines[1:]
+        cause = nxt = None
+        for ln in rest:
+            m = re.match(r"(?i)likely caused by\s+(.*)$", ln)
+            if m and cause is None:
+                cause = m.group(1).strip()
+                continue
+            m = re.match(r"(?i)next:\s*(.*)$", ln)
+            if m and nxt is None:
+                nxt = m.group(1).split(";")[0].strip().rstrip(".")
+        if cause or nxt:
+            if cause:
+                out.append(f"**Likely cause:** {cause}")
+            if nxt:
+                out.append(f"**Next:** {nxt}")
+        else:
+            out.extend(rest[:2])
+        link_line = f"[Open alert]({link})" if link else ""
+        return _cap_lines(out, link_line)
+    except Exception:
+        return ""
+
+
+def build_brief_md_raw(raw_text, link="", unavailable=True, entity="", host=None, service=None) -> str:
+    """Markdown brief for a raw (unenriched) alert: `_enrichment
+    unavailable_` (omitted for a bypass pass-through), up to three
+    de-duplicated raw lines, and the link. When the alert's entity is given,
+    lines that only echo the title are dropped."""
+    try:
+        seen, lines = set(), []
+        known = bool(entity or real_host(host) or service)
+        for ln in str(raw_text or "").splitlines():
+            ln = ln.strip()
+            if known and ln:
+                # a line that only echoes the title adds nothing; one that
+                # merely starts with it is shown without the echo
+                ln = _strip_echo(ln, entity, host, service)
+            k = ln.lower()
+            if ln and k not in seen:
+                seen.add(k)
+                lines.append(ln)
+            if len(lines) >= _BRIEF_MD_RAW_LINES:
+                break
+        out = (["_enrichment unavailable_"] if unavailable else []) + lines
+        if not out:
+            return ""
+        link_line = f"[Open alert]({link})" if link else ""
+        return _cap_lines(out, link_line)
+    except Exception:
+        return ""
+
+
+_STATE_BRACKET_RE = re.compile(
+    r"^\[\s*(triggered|resolved|firing|problem|recovery|recovered|ok|warning|warn|critical|crit|"
+    r"alert|pending|unknown)\s*\]", re.I)
+# A bare state word is stripped when it is upper-case (PROBLEM, RECOVERY ...)
+# or followed by a colon, so ordinary prose that merely starts with such a
+# word survives.
+_STATE_BARE_UPPER_RE = re.compile(r"^(?:TRIGGERED|RESOLVED|FIRING|PROBLEM|RECOVERY|RECOVERED)\b")
+_STATE_BARE_COLON_RE = re.compile(r"^(?:triggered|resolved|firing|problem|recovery|recovered)\s*:", re.I)
+_PLACEHOLDER_HOST_RE = re.compile(r"^-\s*(?:/\s*|[—–]\s+)")
+_LEADING_SEP_RE = re.compile(r"^(?:[—–|:]|-(?=\s))")
+
+
+def _strip_leading_glyphs(text):
+    """Drop a leading run of whitespace, symbols (severity emoji such as the
+    red/green marks) and the invisible marks that ride on them."""
+    i = 0
+    while i < len(text):
+        c = text[i]
+        cat = unicodedata.category(c)
+        if c.isspace() or cat[0] == "S" or cat in ("Mn", "Me", "Cf"):
+            i += 1
+        else:
+            break
+    return text[i:]
+
+
+def _echo_pattern(candidate):
+    """Regex source matching `candidate` with flexible whitespace, and
+    flexible whitespace around "/" (`a/b` == `a / b`)."""
+    pieces = [r"\s+".join(re.escape(w) for w in part.split()) for part in str(candidate).split("/")]
+    return r"\s*/\s*".join(p for p in pieces)
+
+
+def _strip_echo_prefix(text, cands, host_cands):
+    """Strip one leading entity echo. `cands` (the full entity, host/service)
+    match at a word boundary; `host_cands` (a bare host or service name)
+    only when a separator or an upper-case state word follows, so a line
+    like "nginx is down" is not eaten."""
+    for cand in cands:
+        m = re.match(_echo_pattern(cand) + r"(?![A-Za-z0-9_])", text, re.I)
+        if m:
+            return text[m.end():]
+    for cand in host_cands:
+        m = re.match(_echo_pattern(cand) + r"(?=\s*(?:[—–|:]|-\s)|(?-i:\s+[A-Z]{2,}\b)|\s*$)", text, re.I)
+        if m:
+            return text[m.end():]
+    return text
+
+
+def _strip_echo(line, entity="", host=None, service=None):
+    """`line` with leading severity glyphs, state tokens, separators and
+    entity echoes removed, repeatedly until nothing more strips. May return
+    "" when the whole line was an echo."""
+    h = real_host(host)
+    svc = str(service).strip() if service else ""
+    cands = []
+    if h and svc:
+        cands += [f"{h}/{svc}"]
+    if entity and entity != "alert":
+        cands.append(str(entity))
+    cands = sorted(set(cands), key=len, reverse=True)
+    host_cands = sorted({c for c in (h, svc) if c}, key=len, reverse=True)
+    text = str(line or "").strip()
+    for _ in range(12):
+        before = text
+        text = _strip_leading_glyphs(text)
+        if not h:
+            text = _PLACEHOLDER_HOST_RE.sub("", text)
+        m = _STATE_BRACKET_RE.match(text) or _STATE_BARE_UPPER_RE.match(text) or _STATE_BARE_COLON_RE.match(text)
+        if m:
+            text = text[m.end():]
+        text = _LEADING_SEP_RE.sub("", text.lstrip()).lstrip()
+        text = _strip_echo_prefix(text, cands, host_cands).lstrip()
+        if text == before:
+            break
+    return text.strip()
+
+
+def clean_raw_summary(line, entity="", host=None, service=None) -> str:
+    """The raw-fallback summary line with its leading severity glyph, state
+    token ([TRIGGERED], PROBLEM:, ...), separators and entity echo
+    (`<entity> —`, `<host> / <service>`) removed, so the body never repeats
+    what the headline already says. Never returns empty: falls back to
+    `line`. Use `summarize_raw` to also look past an all-echo first line."""
+    try:
+        original = str(line or "").strip()
+        return _strip_echo(original, entity, host, service) or original
+    except Exception:
+        return str(line or "")
+
+
+def summarize_raw(raw_text, entity="", host=None, service=None) -> str:
+    """The first raw line that says something beyond the title: lines are
+    cleaned with `clean_raw_summary`'s rules and the first non-empty result
+    wins (a first line that is nothing but an echo is skipped). When every
+    line is an echo, the first raw line unchanged."""
+    try:
+        lines = [ln.strip() for ln in str(raw_text or "").splitlines() if ln.strip()]
+        for ln in lines:
+            cleaned = _strip_echo(ln, entity, host, service)
+            if cleaned:
+                return cleaned
+        return lines[0] if lines else ""
+    except Exception:
+        return str(raw_text or "")

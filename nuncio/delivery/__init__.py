@@ -104,9 +104,39 @@ class Dispatch:
     (the whole body is wrapped); it returns True if ANY channel accepted the
     message, mirroring `Fanout`'s any-success policy."""
 
-    def __init__(self, channels, on_failure=None):
+    def __init__(self, channels, on_failure=None, tier_channels=None, on_result=None,
+                 on_policy_empty=None):
         self.channels = list(channels)  # [(name, adapter, verbosity), ...]
         self._on_failure = on_failure
+        # Routing-tier channel policy: {tier: [channel, ...]}, "*" = default
+        # for empty/unknown tiers. None/empty = every channel (legacy).
+        self.tier_channels = tier_channels or None
+        # on_result(channel, tier, ok) after each per-channel send;
+        # on_policy_empty(tier) when a policy matched no configured channel.
+        # Both are best-effort telemetry hooks and can never fail a send.
+        self._on_result = on_result
+        self._on_policy_empty = on_policy_empty
+
+    def _policy_channels(self, tier):
+        """The channels `tier`'s policy selects out of ALL configured ones
+        (before any verbosity filter). No policy, or no applicable entry =
+        every channel; a policy that names no configured channel also falls
+        back to every channel (never-lose) and is counted."""
+        policy = self.tier_channels
+        if not policy:
+            return list(self.channels)
+        names = policy.get(tier) if tier and tier in policy else policy.get("*")
+        if names is None:
+            return list(self.channels)
+        chosen = [c for c in self.channels if c[0] in set(names)]
+        if not chosen:
+            if self._on_policy_empty:
+                try:
+                    self._on_policy_empty(tier)
+                except Exception:
+                    pass
+            return list(self.channels)
+        return chosen
 
     def has_verbosity(self, verbosity) -> bool:
         return any(v == verbosity for _n, _a, v in self.channels)
@@ -117,9 +147,14 @@ class Dispatch:
     def send_brief(self, envelope) -> bool:
         return self.send(envelope, only=BRIEF)
 
-    def _render(self, envelope, verbosity):
+    def _render(self, envelope, verbosity, adapter=None):
         if verbosity == BRIEF:
             title = envelope.headline
+            # A markdown-capable channel gets the structured markdown brief
+            # (when one was built); every other brief channel keeps the
+            # terse capped summary below.
+            if getattr(adapter, "supports_markdown", False) and getattr(envelope, "brief_md", ""):
+                return title, envelope.brief_md
             summary = envelope.summary or ""
             if envelope.marker:
                 marker_line, _, rest = envelope.detail.partition("\n")
@@ -133,7 +168,7 @@ class Dispatch:
 
     def send(self, envelope, only=None) -> bool:
         try:
-            considered = [(n, a, v) for n, a, v in self.channels
+            considered = [(n, a, v) for n, a, v in self._policy_channels(getattr(envelope, "tier", ""))
                           if only is None or v == only]
             # A non-durable diagnostic sink (e.g. stdout) always "succeeding"
             # must never mask a real durable channel's failure. If any
@@ -147,15 +182,23 @@ class Dispatch:
             for name, adapter, verbosity in considered:
                 sent = False
                 try:
-                    title, body = self._render(envelope, verbosity)
+                    title, body = self._render(envelope, verbosity, adapter)
                     sent = bool(adapter.send(
                         title, body, envelope.severity,
                         headline=envelope.headline, summary=envelope.summary,
                         host=envelope.host, service=envelope.service,
                         html=envelope.detail_html,
+                        tier=envelope.tier, state=envelope.state, source=envelope.source,
+                        group=envelope.group, link=envelope.link,
+                        alert_id=envelope.alert_id, subtitle=envelope.subtitle,
                     ))
                 except Exception:
                     sent = False
+                if self._on_result:
+                    try:
+                        self._on_result(name, envelope.tier, sent)
+                    except Exception:
+                        pass
                 if sent:
                     ok = True
                     if getattr(adapter, "durable", True):

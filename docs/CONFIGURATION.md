@@ -101,6 +101,10 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_APPRISE_URL` | `""` | Apprise gateway notify URL (`/notify/<key>`, optionally `?tag=<tag>`). Don't embed credentials; use the two settings below. |
 | `NUNCIO_APPRISE_USER` | `""` | Apprise API login user, sent as HTTP Basic auth, for an API that requires a login. |
 | `NUNCIO_APPRISE_PASSWORD` | `""` | Apprise API login password. |
+| `NUNCIO_APPRISE_FORMAT` | `""` | `text`, `markdown` or `html`, sent as the payload `format`. Empty = omitted. `markdown` also makes brief Apprise messages carry the structured markdown brief (issue, likely cause, next check, link) instead of the 120-char summary. |
+| `NUNCIO_APPRISE_TIER_TAG` | `false` | When true and the alert has a routing tier, send the tier as the payload `tag` and drop any `tag` from the URL query. Apprise API prefers a body `tag` over the URL's `?tag=`. |
+| `NUNCIO_APPRISE_FALLBACK_TAG` | `""` | Tag for the one-shot retry when a tier-tagged send is definitively not delivered (HTTP error such as 424 "no URL matched that tag", or 204). Empty = the URL's own `?tag=`, else untagged. A timeout is never retried. |
+| `NUNCIO_APPRISE_TEMPLATE` | `false` | Send `template: {group, subtitle, click, id}` from the envelope. Values are sanitised for Apprise API (control characters and line separators become spaces, whitespace is collapsed, at most 1024 characters, empty values omitted). A send that carried a template and is refused is retried once without it (see DELIVERY.md) for Apprise setups that map them to a push service's grouping, subtitle, click-through URL and id. |
 | `NUNCIO_NTFY_URL` | `""` | ntfy server URL. |
 | `NUNCIO_NTFY_TOPIC` | `""` | ntfy topic. |
 | `NUNCIO_NTFY_TOKEN` | `""` | ntfy access token, if the topic is protected. |
@@ -124,6 +128,35 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_FLAP_WINDOW_S` | `10800` (3h) | Backward window the flap threshold is counted over. |
 | `NUNCIO_FLAP_COOLDOWN_S` | `3600` (1h) | Once flapping is detected, the triggering alert is still delivered (with a "(flapping — Nth cycle ...)" note appended); every subsequent same-fingerprint alert is instead persisted with `outcome=suppressed_flap` (never delivered, but auditable on the dashboard) for this long. |
 | `NUNCIO_COOLDOWN_S` | `1800` (30m) | **Repeat cooldown.** A source may declare a bucket-free *identity* for an alert — OpenObserve declares `"<alert_name>/<stream>"` — and repeats of that identity arriving within this window of the identity's last non-suppressed alert are persisted as `status=delivered_suppressed_cooldown` / `outcome=suppressed_cooldown` (auditable; counted on `nuncio_suppressed_cooldown_total`) and never enriched or delivered, so one unresolved episode pages at most once per window. It is a **rate bound, not a mute**: the first repeat after the window is delivered again. This exists because OpenObserve recomputes its query-window start on every evaluation, so its per-event idempotency key (`openobserve:<alert_name>/<stream>/<start_time>`) changes by construction and can never collapse a repeat — see [SOURCES.md](SOURCES.md). Sources that declare no identity are never cooled down; the gate fails open on any error, so it can never delay or drop an alert. `0` disables. Enabling it changes delivery semantics **for identity-declaring sources only**. ⚠ Unlike `NUNCIO_FLAP_THRESHOLD` / `NUNCIO_DIGEST_WINDOW_S`, this defaults **ON** — an upgrade to 0.6.0 will suppress same-identity repeats within 30m unless you set it to `0`. |
+
+### Routing tiers and presentation
+
+A *routing tier* is an operator-defined label (for example `p0`, `p1`, `digest`) that decides which channels an alert is sent to. It is never inferred from severity, rule name or host: the sender supplies it. Everything below is off by default; with none of it set, 0.8.0 routes exactly like 0.7.x (apart from the Apprise `type` field and the raw-fallback summary cleanup).
+
+A digest or fan-out summary carries the tier of the first alert it folds.
+
+Where a tier comes from, highest priority first: the alert payload (generic: `tier`; Grafana and Alertmanager: the per-alert `tier` label; OpenObserve: a top-level `tier` field in the destination template), then the `?tier=<tier>` query parameter on the ingest URL (the only source for CheckMK), then `NUNCIO_TIER_DEFAULT`. A recovery (normalized severity `ok`) takes `NUNCIO_TIER_RECOVERY` instead when that is set. A tier must match `^[a-z0-9][a-z0-9_-]{0,15}$` after lowercasing; an invalid one is treated as missing and counted in `nuncio_tier_invalid_total`. The tier is stored with the alert and shown on the dashboard.
+
+| Variable | Default | Description |
+|---|---|---|
+| `NUNCIO_TIER_DEFAULT` | `""` | Tier given to alerts that arrive without one. |
+| `NUNCIO_TIER_RECOVERY` | `""` | Tier forced onto recoveries (severity `ok`), whatever tier they carried. |
+| `NUNCIO_TIER_CHANNELS` | `""` | JSON object `{"<tier>": ["<channel>", ...]}` choosing which `NUNCIO_DELIVERY` channels receive each tier. The key `"*"` is the default for empty or unknown tiers. Unset = every channel. A channel not listed in `NUNCIO_DELIVERY` is ignored with a startup warning. A tier whose list leaves no configured channel falls back to every channel (never lose an alert) and is counted in `nuncio_tier_policy_empty_total`. |
+| `NUNCIO_PUBLIC_URL` | `""` | Base URL of this service, e.g. `https://nuncio.example.com`. When set, each alert carries a link `<url>/alert/<key>` (used in the markdown brief and the Apprise `click` template field). |
+
+Each delivered alert also carries a stable push-safe id (the alert fingerprint, else a hash of its key; only `[A-Za-z0-9_-]`), a grouping label (real host, else category, else source), and a one-line subtitle such as `P0 · firing · grafana · 3rd in 1h`.
+
+Metrics: `nuncio_delivery_total{channel,tier,outcome}` (`outcome` is `ok` or `fail`), `nuncio_tier_invalid_total`, `nuncio_tier_fallback_total`, `nuncio_tier_policy_empty_total`.
+
+These keys are read at startup (environment only; they are not part of the settings screen).
+
+### Enrichment canary
+
+| Variable | Default | Description |
+|---|---|---|
+| `NUNCIO_CANARY_INTERVAL_S` | `0` | `0` = off. When above 0, a background thread runs one fixed synthetic alert through the private-plane enrichment call every this many seconds. It never delivers, never writes a store row and never uses the work queue; a tick is skipped while real alerts are queued, but never more than twice in a row (the third tick runs regardless, so a sustained flood cannot make the probe look stale). It goes through the LLM circuit breaker like any call: an open breaker counts as a failed probe without touching the endpoint. The first probe runs up to 60 s after start. |
+
+Metrics (exported only when the canary is on): `nuncio_canary_total{outcome="ok|fail"}`, `nuncio_canary_last_success_unixtime`, `nuncio_canary_last_llm_ms`. Alert on staleness, for example `time() - nuncio_canary_last_success_unixtime > 2 * <interval>`. A failed probe is a real enrichment failure, so it also feeds the breaker's failure count.
 
 Every delivery attempt is retried by the built-in `Retrying` wrapper; a non-2xx or connection failure on one adapter doesn't stop the others in a multi-adapter `NUNCIO_DELIVERY` list. Each channel renders the alert at its own verbosity: `brief` channels get a terse title + a short (≤120 char) body, `full` channels get the complete detail (enrichment + embedded raw alert).
 

@@ -35,6 +35,11 @@ class Retrying:
         # the durable-aware success rule those callers depend on.
         return getattr(self.adapter, "durable", True)
 
+    @property
+    def supports_markdown(self):
+        # Same reason as `durable`: Dispatch reads this off the wrapper.
+        return bool(getattr(self.adapter, "supports_markdown", False))
+
     def send(self, title, body, severity="unknown", **kw):
         attempts = self.retries + 1
         adapter_cls = getattr(self.adapter, "__class__", self.adapter).__name__

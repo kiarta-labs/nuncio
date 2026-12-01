@@ -53,6 +53,8 @@ class Store:
                                     # metadata, like source/fingerprint/host:
                                     # NULL for every source that declares no
                                     # ParsedAlert.identity (see App._cooldown_key)
+        "tier": "TEXT",             # operator-defined routing tier -- persist-time
+                                    # metadata; NULL when the sender supplied none
     }
     # record_stats() may only ever touch the ones NOT already set at
     # persist() time (source/category/severity/fingerprint/host/service/
@@ -61,7 +63,7 @@ class Store:
     _RECORD_STATS_FIELDS = tuple(
         c for c in _STATS_COLUMNS
         if c not in ("source", "category", "severity", "fingerprint", "host", "service",
-                     "cooldown_key")
+                     "cooldown_key", "tier")
     )
 
     def __init__(self, path, clock=time.time):
@@ -161,6 +163,27 @@ class Store:
                 "SELECT severity FROM alerts WHERE key = ?", (key,)).fetchone()
         return row[0] if row and row[0] else None
 
+    def get_tier(self, key):
+        """The routing tier recorded at ingest, or None (unknown key or no
+        tier). Best-effort lookup for the raw/drain delivery paths."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT tier FROM alerts WHERE key = ?", (key,)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def get_meta(self, key):
+        """Subject metadata recorded at ingest -- {tier, host, service,
+        source, category, fingerprint} (missing values are None) -- for the
+        raw/drain delivery paths that have no live alert dict. Empty dict
+        for an unknown key."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT tier, host, service, source, category, fingerprint "
+                "FROM alerts WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return {}
+        return dict(zip(("tier", "host", "service", "source", "category", "fingerprint"), row))
+
     def get_created_at(self, key):
         """Wall-clock persist() time for `key`, or None if unknown -- used by
         the engine to compute ingest->delivered latency_ms."""
@@ -197,7 +220,7 @@ class Store:
         "severity", "fingerprint", "outcome", "fail_stage", "latency_ms", "llm_ms",
         "tokens_in", "tokens_out", "redaction_count", "bundle_bytes",
         "delivery_mode", "raw_first_fired", "assist_status", "host", "service",
-        "enrich_format", "cooldown_key",
+        "enrich_format", "cooldown_key", "tier",
     )
 
     def status_counts(self):
@@ -263,7 +286,7 @@ class Store:
         return dict(zip(cols, row)) if row else None
 
     def persist(self, key, payload, mode=None, source=None, category=None, severity=None,
-                fingerprint=None, host=None, service=None, cooldown_key=None):
+                fingerprint=None, host=None, service=None, cooldown_key=None, tier=None):
         """Persist a new alert. Returns True if newly stored, False if the key
         already exists (duplicate — original is left untouched). `mode` is
         the NUNCIO_MODE active at ingest time, recorded for dashboard/audit
@@ -281,10 +304,10 @@ class Store:
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO alerts "
                 "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
-                " fingerprint, host, service, cooldown_key) "
-                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " fingerprint, host, service, cooldown_key, tier) "
+                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category, severity,
-                 fingerprint, host, service, cooldown_key),
+                 fingerprint, host, service, cooldown_key, tier),
             )
             self._conn.commit()
             return cur.rowcount == 1

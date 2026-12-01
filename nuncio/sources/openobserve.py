@@ -147,6 +147,10 @@ class OpenObserve(SourceAdapter):
         unit = _first(payload, "unit", "container", "container_name", default=None)
         if unit:
             alert["unit"] = _stringify(unit)
+        # Optional routing tier, when the destination template includes a
+        # top-level `tier` field. Validated at ingest.
+        if payload.get("tier") not in (None, ""):
+            alert["tier"] = _stringify(payload["tier"])
         # start_time absent (destination template omitted it): fall back to
         # an ingest-time minute-bucket, never a hardcoded constant -- see
         # module docstring for why a constant here means silent loss.

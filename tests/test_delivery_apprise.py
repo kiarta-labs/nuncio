@@ -53,7 +53,7 @@ def test_payload_carries_title_and_body():
     a, t = make([200])
     a.send("the title", "the message body")
     _, payload, _, _ = t.calls[0]
-    assert payload == {"body": "the message body", "title": "the title"}
+    assert payload == {"body": "the message body", "title": "the title", "type": "info"}
 
 
 def test_no_url_configured_fails_closed_without_transport_call():
