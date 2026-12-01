@@ -32,10 +32,14 @@ from dataclasses import replace as _dc_replace
 from nuncio.bundle import assemble_bundle
 from nuncio.circuit import CircuitBreaker
 from nuncio.deadline import Deadline, run_bounded
-from nuncio.envelope import Envelope, best_display_name, build_detail_html, build_headline, severity_to_notify_type
+from nuncio.envelope import (
+    Envelope, best_display_name, build_brief_md_raw, build_detail_html, build_headline, build_link,
+    build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
+    severity_to_notify_type,
+)
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
-from nuncio.model import categorize, disposition
+from nuncio.model import categorize, disposition, normalize_tier
 from nuncio.redactor import count_redactions, redact, scrub_for_knowledge_plane
 from nuncio.prompt import (
     build_level_a_messages, build_level_b_messages, build_knowledge_messages, validate_output,
@@ -209,7 +213,7 @@ class Engine:
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
                   cb_fails=3, cb_window_s=300, cb_cooldown_s=60,
-                  provider_breakers=None, provider_id=None):
+                  provider_breakers=None, provider_id=None, public_url=""):
         if mode not in VALID_MODES:
             raise ValueError(f"invalid NUNCIO_MODE: {mode!r}; must be one of {VALID_MODES}")
         if enrich_format not in VALID_ENRICH_FORMATS:
@@ -221,6 +225,8 @@ class Engine:
         self.store = store
         self.llm = llm
         self.delivery = delivery
+        # NUNCIO_PUBLIC_URL: base for the envelope's link back to the alert page.
+        self.public_url = public_url or ""
         self._redact = redact_fn
         self._build_messages = build_messages_fn
         self._build_messages_b = build_messages_b_fn
@@ -492,6 +498,7 @@ class Engine:
                 recurrence_count=recurrence_count, window_label=window_label,
                 sections_red=sections_red, evidence_max_bytes=self.evidence_max_bytes,
                 entity=entity,
+                **self._presentation(key, alert, compute_fingerprint(alert)),
                 header=f"Severity: {sev_word}\nAffected: {entity}",
             )
             if sections_red:
@@ -785,7 +792,14 @@ class Engine:
         delivery. Returns (0, "") on any failure or when the alert has no
         stable fingerprint."""
         try:
-            fp = compute_fingerprint(alert)
+            return self._recurrence_for_fp(compute_fingerprint(alert))
+        except Exception:
+            return 0, ""
+
+    def _recurrence_for_fp(self, fp):
+        """`_recurrence_suffix` keyed by a fingerprint alone (the raw paths
+        that only have the stored one). (0, "") when unknown or on failure."""
+        try:
             if not fp:
                 return 0, ""
             count, _first_seen = self.store.fingerprint_stats(fp, self.fingerprint_window_s)
@@ -793,6 +807,23 @@ class Engine:
             return count, window_label
         except Exception:
             return 0, ""
+
+    def _presentation(self, key, alert, fp=None):
+        """The envelope's presentation kwargs (tier/state/source/group/link/
+        alert_id) from a live alert dict. Best-effort: any failure yields the
+        empty defaults, never an exception."""
+        try:
+            a = alert if isinstance(alert, dict) else {}
+            return {
+                "tier": normalize_tier(a.get("tier")) or "",
+                "state": str(a.get("state") or ""),
+                "source": str(a.get("source") or ""),
+                "group": group_for(a),
+                "link": build_link(self.public_url, key),
+                "alert_id": make_alert_id(key, fp),
+            }
+        except Exception:
+            return {}
 
     def _redact_field(self, v, trusted=False):
         """Redact one alert-dict value regardless of its JSON type. See the
@@ -1495,27 +1526,50 @@ class Engine:
             safe = self._redact(raw_text)[0]
         except Exception:
             safe = raw_text
+        envelope = None
         try:
+            meta = {}
             if alert is not None:
                 severity = alert.get("severity") or "unknown"
                 host = alert.get("host") or ""
                 service = alert.get("service") or ""
+                view = alert
+                fp = compute_fingerprint(alert)
             else:
+                # The drain / maintenance / worker-deadline paths have no
+                # live alert: take what ingest recorded, best-effort.
                 try:
                     severity = self.store.get_severity(key) or "unknown"
                 except Exception:
                     severity = "unknown"
-                host = ""
-                service = ""
-            summary = next((ln.strip() for ln in safe.splitlines() if ln.strip()), "")
-            headline = build_headline(severity, host, service, summary)
+                try:
+                    meta = self.store.get_meta(key) or {}
+                except Exception:
+                    meta = {}
+                host = meta.get("host") or ""
+                service = meta.get("service") or ""
+                view = {"host": host, "service": service, "source": meta.get("source"),
+                        "category": meta.get("category"), "tier": meta.get("tier")}
+                fp = meta.get("fingerprint")
+            entity = best_display_name(view)
+            summary = summarize_raw(safe, entity, host, service)
+            headline = build_headline(severity, host, service, summary, entity=entity)
             marker_line = RAW_FALLBACK_MARKER + "\n" if marker else ""
+            pres = self._presentation(key, view, fp)
+            count, label = self._recurrence_for_fp(fp)
             envelope = Envelope(
                 severity=severity, host=host, service=service,
                 headline=headline, summary=summary, detail=marker_line + safe,
                 detail_html=None, notify_type=severity_to_notify_type(severity), marker=marker,
+                subtitle=build_subtitle(pres.get("tier"), pres.get("state"), pres.get("source"),
+                                        recurrence_text(count, label)),
+                brief_md=build_brief_md_raw(safe, pres.get("link", ""), unavailable=marker,
+                                            entity=entity, host=host, service=service),
+                **pres,
             )
         except Exception:
+            envelope = None
+        if envelope is None:
             marker_line = RAW_FALLBACK_MARKER + "\n" if marker else ""
             envelope = Envelope(
                 severity="unknown", host="", service="",

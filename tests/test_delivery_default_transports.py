@@ -47,7 +47,7 @@ def test_apprise_default_transport_posts_and_returns_status(monkeypatch):
     assert a.send("title", "body") is True
     req = captured[0]
     assert req.full_url == "http://apprise:8000/notify/alerts"
-    assert json.loads(req.data.decode()) == {"body": "body", "title": "title"}
+    assert json.loads(req.data.decode()) == {"body": "body", "title": "title", "type": "info"}
 
 
 def test_apprise_default_transport_sends_basic_auth_and_keeps_content_type(monkeypatch):

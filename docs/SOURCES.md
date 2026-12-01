@@ -46,6 +46,8 @@ class MySource(SourceAdapter):
 | `output` | str | The human-readable alert text/body. |
 | `timestamp` | str | The tool's own timestamp for the event. |
 
+An adapter may also set an optional `tier` (a raw string): the routing tier the sender chose. Nuncio validates and normalizes it at ingest, applies the `?tier=` URL value and the configured default when it is absent, and replaces it with the final value (`""` for none). The built-in adapters read it from: generic `tier` field, Grafana and Alertmanager per-alert `labels.tier`, OpenObserve a top-level `tier` field (add it to the destination template), CheckMK nothing (use `?tier=` on the ingest URL). See "Routing tiers" in [CONFIGURATION.md](CONFIGURATION.md).
+
 Non-string values in these fields are coerced to a JSON string representation at parse time — return strings directly where you can, but a stray int/dict won't break anything downstream.
 
 ## Severity and lifecycle state (determinism)

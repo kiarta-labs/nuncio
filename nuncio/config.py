@@ -42,6 +42,7 @@ from nuncio.collectors import (
 )
 from nuncio.assist import AssistClient, AssistTrack
 from nuncio.circuit import CircuitBreaker
+from nuncio.model import normalize_tier
 from nuncio.engine import Engine, _FULL_POST_GATHER_RESERVE_S
 from nuncio.gatherer import Gatherer
 from nuncio.llm import LLMClient, _chat_completions_url
@@ -97,6 +98,16 @@ _SCHEMA = {
     "NUNCIO_APPRISE_URL": ("", str),
     "NUNCIO_APPRISE_USER": ("", str),
     "NUNCIO_APPRISE_PASSWORD": ("", str),
+    # Routing tiers + presentation (all off by default; env-only).
+    "NUNCIO_APPRISE_FORMAT": ("", str),         # text|markdown|html; "" = omit
+    "NUNCIO_APPRISE_TIER_TAG": ("false", str),  # send the tier as the Apprise tag
+    "NUNCIO_APPRISE_FALLBACK_TAG": ("", str),   # tag for the never-lose retry
+    "NUNCIO_APPRISE_TEMPLATE": ("false", str),  # send group/subtitle/click/id
+    "NUNCIO_TIER_DEFAULT": ("", str),
+    "NUNCIO_TIER_RECOVERY": ("", str),
+    "NUNCIO_TIER_CHANNELS": ("", str),          # JSON {tier: [channel, ...]}
+    "NUNCIO_PUBLIC_URL": ("", str),             # base URL for alert links
+    "NUNCIO_CANARY_INTERVAL_S": (0, int),       # 0 = enrichment canary off
     "NUNCIO_NTFY_URL": ("", str),
     "NUNCIO_NTFY_TOPIC": ("", str),
     "NUNCIO_NTFY_TOKEN": ("", str),
@@ -1214,6 +1225,44 @@ class Settings:
         if not self.delivery_names:
             self.delivery_names = ["stdout"]
 
+        # --- routing tiers + presentation ---
+        for _name in ("NUNCIO_TIER_DEFAULT", "NUNCIO_TIER_RECOVERY"):
+            _raw = str(getattr(self, _name) or "").strip()
+            if _raw and normalize_tier(_raw) is None:
+                raise ConfigError(
+                    f"{_name}={_raw!r} is not a valid tier (lowercase letters, digits, '-' and '_', "
+                    f"1-16 characters, starting with a letter or digit)"
+                )
+            setattr(self, _name, normalize_tier(_raw) or "")
+        _fmt = str(self.NUNCIO_APPRISE_FORMAT or "").strip().lower()
+        if _fmt and _fmt not in ("text", "markdown", "html"):
+            raise ConfigError(f"NUNCIO_APPRISE_FORMAT={self.NUNCIO_APPRISE_FORMAT!r} must be text, markdown or html")
+        self.apprise_format = _fmt
+        self.apprise_tier_tag = str(self.NUNCIO_APPRISE_TIER_TAG).strip().lower() in _TRUTHY
+        self.apprise_template = str(self.NUNCIO_APPRISE_TEMPLATE).strip().lower() in _TRUTHY
+        self.public_url = str(self.NUNCIO_PUBLIC_URL or "").strip().rstrip("/")
+        if self.public_url and not self.public_url.lower().startswith(("http://", "https://")):
+            raise ConfigError(f"NUNCIO_PUBLIC_URL={self.NUNCIO_PUBLIC_URL!r} must be an http(s) URL")
+        self.tier_channels = None
+        _raw_policy = str(self.NUNCIO_TIER_CHANNELS or "").strip()
+        if _raw_policy:
+            try:
+                _doc = json.loads(_raw_policy)
+            except ValueError:
+                raise ConfigError(f"NUNCIO_TIER_CHANNELS is not valid JSON: {self.NUNCIO_TIER_CHANNELS!r}")
+            if not isinstance(_doc, dict) or not all(
+                    isinstance(v, list) and all(isinstance(c, str) for c in v) for v in _doc.values()):
+                raise ConfigError("NUNCIO_TIER_CHANNELS must be a JSON object of tier -> [channel, ...]")
+            policy = {}
+            for _tier, _chans in _doc.items():
+                _t = "*" if _tier == "*" else normalize_tier(_tier)
+                if _t is None:
+                    raise ConfigError(f"NUNCIO_TIER_CHANNELS names an invalid tier {_tier!r}")
+                policy[_t] = [c.strip() for c in _chans if c.strip()]
+            self.tier_channels = policy
+        if self.NUNCIO_CANARY_INTERVAL_S < 0:
+            raise ConfigError("NUNCIO_CANARY_INTERVAL_S must be 0 (off) or a positive number of seconds")
+
         # Phase 3.2: NUNCIO_HOST_DOMAINS -- CSV of DNS suffixes stripped when
         # comparing hosts for correlation (nuncio.model.canonical_host).
         # Default "" -> empty tuple -> canonical_host is a no-op beyond
@@ -1512,7 +1561,7 @@ def apply_changes(app, set_map, reset_list=None):
                 rebuilt["router"] = build_router(candidate)
                 rebuilt["knowledge_llm"] = build_knowledge_llm(candidate)
             if _touches(live_changed, _DELIVERY_KEYS):
-                rebuilt["delivery"] = build_delivery(candidate)
+                rebuilt["delivery"] = build_delivery(candidate, metrics=app.metrics)
             if _touches(live_changed, _ASSIST_KEYS) or _touches(live_changed, _DELIVERY_KEYS):
                 # Rebuilt on a delivery-only change too, not just assist keys
                 # -- the assist plane holds a `dispatch` reference captured
@@ -1743,7 +1792,11 @@ def _delivery_cfg_by_name(settings):
     http_timeout = settings.NUNCIO_DELIVERY_TIMEOUT_S
     return {
         "apprise": {"url": settings.NUNCIO_APPRISE_URL, "user": settings.NUNCIO_APPRISE_USER,
-                    "password": settings.NUNCIO_APPRISE_PASSWORD, "timeout": http_timeout},
+                    "password": settings.NUNCIO_APPRISE_PASSWORD, "timeout": http_timeout,
+                    "format": getattr(settings, "apprise_format", ""),
+                    "tier_tag": getattr(settings, "apprise_tier_tag", False),
+                    "template": getattr(settings, "apprise_template", False),
+                    "fallback_tag": getattr(settings, "NUNCIO_APPRISE_FALLBACK_TAG", "")},
         "ntfy": {"url": settings.NUNCIO_NTFY_URL, "topic": settings.NUNCIO_NTFY_TOPIC,
                  "token": settings.NUNCIO_NTFY_TOKEN or None, "timeout": http_timeout},
         "telegram": {"bot_token": settings.NUNCIO_TELEGRAM_BOT_TOKEN,
@@ -1763,11 +1816,14 @@ def _verbosity_for(name, settings):
     return getattr(settings, "delivery_verbosity", {}).get(name, delivery_ring.DEFAULT_VERBOSITY.get(name, delivery_ring.FULL))
 
 
-def build_delivery(settings):
+def build_delivery(settings, metrics=None):
     """NUNCIO_DELIVERY=a,b,c -> a `Dispatch` of `[(name, Retrying(adapter),
     verbosity), ...]`, one per configured channel -- the sole thing the
-    engine calls (`Dispatch.send(envelope)`)."""
+    engine calls (`Dispatch.send(envelope)`). `metrics`, when given, receives
+    the per-channel result, tier-fallback and empty-policy counts."""
     cfg_by_name = _delivery_cfg_by_name(settings)
+    if metrics is not None:
+        cfg_by_name["apprise"]["on_fallback"] = lambda: metrics.inc("tier_fallback")
     channels = []
     for name in settings.delivery_names:
         if delivery_ring.get(name) is None:
@@ -1778,7 +1834,23 @@ def build_delivery(settings):
         adapter = delivery_ring.build(name, cfg_by_name.get(name, {}))
         channels.append((name, delivery_ring.Retrying(adapter, retries=settings.NUNCIO_DELIVERY_RETRIES),
                           _verbosity_for(name, settings)))
-    return delivery_ring.Dispatch(channels)
+    policy = getattr(settings, "tier_channels", None)
+    if policy:
+        known = set(settings.delivery_names)
+        for tier, names in policy.items():
+            for n in names:
+                if n not in known:
+                    log.warning(
+                        "NUNCIO_TIER_CHANNELS[%r] names channel %r, which is not in NUNCIO_DELIVERY "
+                        "(%s); it is ignored", tier, n, ",".join(settings.delivery_names),
+                    )
+    kw = {}
+    if metrics is not None:
+        kw = {
+            "on_result": metrics.record_delivery,
+            "on_policy_empty": lambda tier: metrics.inc("tier_policy_empty"),
+        }
+    return delivery_ring.Dispatch(channels, tier_channels=policy, **kw)
 
 
 # --- collector-client ring wiring (protocols + NullClient default; real
@@ -2179,7 +2251,8 @@ def build_app(settings=None, clock=None):
         settings.private_url, settings.private_key, settings.private_model,
         timeout=settings.private_timeout_s, extra_headers=settings.private_headers,
     )
-    delivery = build_delivery(settings)
+    metrics = Metrics()
+    delivery = build_delivery(settings, metrics=metrics)
     # Construct each collector client exactly once, wrap it for health
     # tracking, and reuse the SAME instances for both the gatherer and the
     # dashboard's impl-name reporting (a second construction would double
@@ -2195,7 +2268,6 @@ def build_app(settings=None, clock=None):
     )
     router = build_router(settings)
     knowledge_llm = build_knowledge_llm(settings)
-    metrics = Metrics()
     assist = build_assist(settings, delivery, store, metrics=metrics)
     # P1: plane-level trust flags. The PRIVATE flag is per-alert (captured
     # at ingest into app.private_trusted); knowledge/assist flags gate
@@ -2240,6 +2312,7 @@ def build_app(settings=None, clock=None):
         flap_window_s=settings.NUNCIO_FLAP_WINDOW_S,
         flap_cooldown_s=settings.NUNCIO_FLAP_COOLDOWN_S,
         metrics=metrics,
+        public_url=settings.public_url,
     )
     logo_bytes, favicon_data_uri = _load_dashboard_assets()
     app = App(
@@ -2251,6 +2324,8 @@ def build_app(settings=None, clock=None):
         cooldown_s=float(settings.NUNCIO_COOLDOWN_S),
         fanout_window_s=float(settings.NUNCIO_FANOUT_WINDOW_S),
         fanout_k=int(settings.NUNCIO_FANOUT_K),
+        tier_default=settings.NUNCIO_TIER_DEFAULT, tier_recovery=settings.NUNCIO_TIER_RECOVERY,
+        canary_interval_s=float(settings.NUNCIO_CANARY_INTERVAL_S),
         private_trusted=settings.private_trusted,
         token=settings.NUNCIO_INGEST_TOKEN or None,
         default_source=settings.NUNCIO_DEFAULT_SOURCE,

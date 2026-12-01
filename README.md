@@ -46,6 +46,8 @@ Source adapters feed the analysis with the structured context the native alert a
 - **Fail-safe delivery**: the default `enriched` mode ships exactly one message per alert, the enriched result on success or the marked raw alert on any failure or timeout, without relying on an external watchdog.
 - **Secret redaction and privacy routing**: outbound payloads are scrubbed of credentials, tokens, and keys before they leave the process. An optional second "knowledge plane" LLM can handle non-sensitive alert categories while a private or local model handles the rest.
 - **Self-contained web dashboard**: a single HTML page (no build step, no CDN) showing recent alerts, delivery outcomes, and collector health.
+- **Routing tiers and presentation** (opt-in): label alerts with an operator-defined tier (payload field, source label or `?tier=` on the ingest URL), choose which delivery channels each tier reaches, and send markdown briefs, links and push-service grouping through Apprise. Off by default. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#routing-tiers-and-presentation).
+- **Enrichment canary** (opt-in): `NUNCIO_CANARY_INTERVAL_S` runs a synthetic alert through the enrichment call on a timer, without delivering anything, and exports its result as metrics so a quiet night still tells you whether enrichment works.
 - **No third-party Python dependencies**: the standard library only.
 
 ## Quickstart

@@ -599,7 +599,7 @@ def render_alerts_json(app, limit=50, source=None, outcome=None):
             "category": r["category"], "severity": r["severity"], "outcome": r["outcome"],
             "fail_stage": r["fail_stage"], "latency_ms": r["latency_ms"],
             "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"], "summary": summary,
-            "host": host, "service": service,
+            "host": host, "service": service, "tier": r.get("tier") or "",
         }
         # subject is a client fallback ONLY for the truly-neither case -- a
         # host-None/service-present row (e.g. a grafana rule with no
@@ -1187,6 +1187,7 @@ def render_alert_detail_html(app, key):
         ("Source", row.get("source") or _NA),
         ("Category", row.get("category") or _NA),
         ("Severity", row.get("severity") or _NA),
+        ("Tier", row.get("tier") or _NA),
         ("Delivery mode", row.get("delivery_mode") or _NA),
         ("Plane / model", f"private / {model}"),
         ("Fail stage", row.get("fail_stage") or _NA),

@@ -61,6 +61,10 @@ class Generic(SourceAdapter):
         # so a nested dict/list never reaches the prompt f-strings untyped
         # (defense in depth; engine.py._enrich redacts non-strings too).
         self._coerce_str_fields(alert)
+        # Optional routing tier: carried verbatim, validated at ingest
+        # (nuncio.server.App.ingest) so one rule covers every source.
+        if payload.get("tier") not in (None, ""):
+            alert["tier"] = str(payload["tier"])
         canon = json.dumps(payload, sort_keys=True, default=str).encode()
         digest = hashlib.sha256(canon).hexdigest()[:16]
         minute_bucket = int(_clock() // 60)  # dedup tight retries, not distinct events

@@ -255,3 +255,23 @@ def categorize(alert):
     scores = score_categories(alert)
     best = max(CATEGORY_PRIORITY, key=lambda c: (scores[c], -CATEGORY_PRIORITY.index(c)))
     return best if scores[best] > 0 else "generic"
+
+
+# --- routing tier: an operator-defined label, never inferred ----------------
+#
+# A tier names a delivery lane ("p0", "p1", "digest", ...). It is supplied by
+# the sender (payload field, source label, or `?tier=` on the ingest URL) --
+# never derived from severity, rule name or host. One validator so every
+# intake path agrees on what a legal tier looks like.
+_TIER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15}$")
+
+
+def normalize_tier(value):
+    """The tier in canonical form (lowercased, stripped), or None when
+    `value` is not a legal tier. Pure, never raises; the caller decides
+    whether a non-empty-but-invalid value is worth counting."""
+    try:
+        v = str(value).strip().lower() if value is not None else ""
+    except Exception:
+        return None
+    return v if _TIER_RE.match(v) else None

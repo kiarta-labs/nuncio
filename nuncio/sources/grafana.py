@@ -88,6 +88,8 @@ class Grafana(SourceAdapter):
                 # labels/annotations come straight from arbitrary JSON -- coerce
                 # defensively (see SourceAdapter._coerce_str_fields).
                 self._coerce_str_fields(alert)
+                if labels.get("tier") not in (None, ""):
+                    alert["tier"] = str(labels["tier"])  # validated at ingest
                 value = _extract_value(a)
                 if value:
                     alert["value"] = value

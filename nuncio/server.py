@@ -56,7 +56,8 @@ from nuncio import __version__, sources
 from nuncio.clients import CollectorHealth
 from nuncio.deadline import Deadline
 from nuncio.fingerprint import fingerprint
-from nuncio.model import categorize, real_host
+from nuncio.canary import Canary
+from nuncio.model import categorize, normalize_tier, real_host
 from nuncio.redactor import redact
 from nuncio.semantic import distribution as _semantic_distribution
 from nuncio.web import dashboard
@@ -126,6 +127,35 @@ class Metrics:
         self.breakers = None
         # C4: ingest-storm trips/activity (wired by App via `storm_state`).
         self.storm = None
+        # Routing tiers: a tier value that failed validation (treated as
+        # missing); a tier-tagged Apprise send that fell back to the
+        # fallback tag; a channel policy that matched no configured channel
+        # (sent to every channel instead).
+        self.tier_invalid = 0
+        self.tier_fallback = 0
+        self.tier_policy_empty = 0
+        # (channel, tier, outcome) -> sends. Fed by the Dispatch result
+        # callback; tier is "" for an untiered alert.
+        self.delivery_by = {}
+        # Enrichment canary (nuncio.canary): rendered only once a Canary is
+        # attached, so an install without one exports no canary series.
+        self.canary_enabled = False
+        self.canary = {"ok": 0, "fail": 0}
+        self.canary_last_success = 0.0
+        self.canary_last_llm_ms = 0
+
+    def record_delivery(self, channel, tier, ok):
+        """Dispatch result callback: count one per-channel send outcome."""
+        self.inc("delivery_by", (str(channel), str(tier or ""), "ok" if ok else "fail"))
+
+    def record_canary(self, ok, llm_ms=None, wall_time=None):
+        with self._lock:
+            self.canary["ok" if ok else "fail"] += 1
+            if ok:
+                if wall_time is not None:
+                    self.canary_last_success = float(wall_time)
+                if llm_ms is not None:
+                    self.canary_last_llm_ms = int(llm_ms)
 
     def inc(self, attr, key=None, n=1):
         with self._lock:
@@ -158,6 +188,17 @@ class Metrics:
             lines.append(f"nuncio_digested_total {self.digested}")
             lines.append(f"nuncio_fanout_summaries_total {self.fanout_summaries}")
             lines.append(f"nuncio_suppressed_cooldown_total {self.suppressed_cooldown}")
+            lines.append(f"nuncio_tier_invalid_total {self.tier_invalid}")
+            lines.append(f"nuncio_tier_fallback_total {self.tier_fallback}")
+            lines.append(f"nuncio_tier_policy_empty_total {self.tier_policy_empty}")
+            for (chan, tier, outcome), n in sorted(self.delivery_by.items()):
+                lines.append(
+                    f'nuncio_delivery_total{{channel="{chan}",tier="{tier}",outcome="{outcome}"}} {n}')
+            if self.canary_enabled:
+                for outcome in ("ok", "fail"):
+                    lines.append(f'nuncio_canary_total{{outcome="{outcome}"}} {self.canary[outcome]}')
+                lines.append(f"nuncio_canary_last_success_unixtime {self.canary_last_success:.0f}")
+                lines.append(f"nuncio_canary_last_llm_ms {self.canary_last_llm_ms}")
             if self.breaker is not None:
                 lines.append(f"nuncio_llm_breaker_trips_total {self.breaker.trips}")
                 for st in ("closed", "half_open", "open"):
@@ -245,7 +286,14 @@ class App:
                   # NUNCIO_FANOUT_K delivered individually plus ONE summary.
                   # 0.0 (default) disables -- same opt-in, fail-open posture
                   # as the generic digest above.
-                  fanout_window_s=0.0, fanout_k=3):
+                  fanout_window_s=0.0, fanout_k=3,
+                  # Routing tiers (NUNCIO_TIER_DEFAULT / NUNCIO_TIER_RECOVERY):
+                  # a tier-less alert gets `tier_default`; a recovery
+                  # (severity ok) gets `tier_recovery` when set. Both ""
+                  # (off) by default.
+                  tier_default="", tier_recovery="",
+                  # Enrichment canary (NUNCIO_CANARY_INTERVAL_S): 0 = off.
+                  canary_interval_s=0.0):
         self.engine = engine
         self.store = store
         self.metrics = metrics
@@ -270,6 +318,8 @@ class App:
         self.cooldown_s = cooldown_s or 0.0
         self.fanout_window_s = fanout_window_s or 0.0
         self.fanout_k = max(1, int(fanout_k or 3))
+        self.tier_default = normalize_tier(tier_default) or ""
+        self.tier_recovery = normalize_tier(tier_recovery) or ""
         # Q2 digest state: fingerprint -> {"first_at", "keys", "lines",
         # "service", "host", "category"}. In-memory ONLY (never persisted):
         # a restart loses open windows, and the next arrival starts a fresh
@@ -327,6 +377,10 @@ class App:
         for _ in range(concurrency):
             self._spawn(self._worker)
         self._spawn(self._maintenance)
+        if canary_interval_s and canary_interval_s > 0 and metrics is not None:
+            self.canary = Canary(engine, metrics, canary_interval_s,
+                                 busy=lambda: self.q.qsize() > 0, wall_clock=wall_clock)
+            self._spawn(self.canary.loop)
 
     def _spawn(self, target):
         t = threading.Thread(target=target, daemon=True)
@@ -336,7 +390,27 @@ class App:
     def healthy(self):
         return all(t.is_alive() for t in self._threads)
 
-    def ingest(self, source_name, payload, headers=None, default_severity=None):
+    def _resolve_tier(self, alert, default_tier):
+        """The routing tier for one parsed alert: the payload's own tier
+        wins over the `?tier=` URL value, which wins over the configured
+        default; a recovery (severity ok) takes `tier_recovery` when that is
+        set. A non-empty value that fails validation counts as missing (and
+        bumps nuncio_tier_invalid_total). Returns "" for none."""
+        tier = None
+        for candidate in (alert.get("tier"), default_tier):
+            if candidate in (None, ""):
+                continue
+            tier = normalize_tier(candidate)
+            if tier:
+                break
+            self.metrics.inc("tier_invalid")
+        if not tier:
+            tier = self.tier_default
+        if self.tier_recovery and alert.get("severity") == "ok":
+            tier = self.tier_recovery
+        return tier or ""
+
+    def ingest(self, source_name, payload, headers=None, default_severity=None, default_tier=None):
         """persist-before-ACK, once per ParsedAlert the adapter produces.
         Returns an HTTP status code:
         200 = persisted (ACK; includes duplicates and 0-alert batches), 400 =
@@ -373,6 +447,11 @@ class App:
                 current = pa.alert.get("severity")
                 if not current or current == "unknown":
                     pa.alert["severity"] = default_severity
+        for pa in parsed:
+            if isinstance(pa.alert, dict):
+                # Replaced (not just defaulted) so downstream readers only
+                # ever see a validated tier or "".
+                pa.alert["tier"] = self._resolve_tier(pa.alert, default_tier)
         status = 200
         for pa in parsed:
             try:
@@ -401,6 +480,7 @@ class App:
             # change applies retroactively to already-stored rows.
             host = real_host(pa.alert.get("host")) if isinstance(pa.alert, dict) else None
             service = pa.alert.get("service") if isinstance(pa.alert, dict) else None
+            tier = (pa.alert.get("tier") or None) if isinstance(pa.alert, dict) else None
             # Best-effort fingerprint, computed in its OWN try/except so a
             # fingerprinting bug can never block persist-before-ACK.
             try:
@@ -411,7 +491,7 @@ class App:
                 newly = self.store.persist(pa.key, raw, mode=mode, source=source_name,
                                             category=category, severity=severity,
                                             fingerprint=fp, host=host,
-                                            service=service,
+                                            service=service, tier=tier,
                                             cooldown_key=self._cooldown_key(
                                                 source_name, getattr(pa, "identity", "")))  # fsync'd before we return
             except Exception:
@@ -444,7 +524,7 @@ class App:
             # always takes the normal path below (fail-open). Criticals and
             # warnings never digest -- only quiet severities coalesce.
             if self._maybe_digest(source_name, pa.key, raw, mode, severity,
-                                  host):
+                                  host, tier=tier or ""):
                 continue
             # Fan-out digest: one rule alerting across many objects folds to
             # its first NUNCIO_FANOUT_K (delivered individually, above and
@@ -582,7 +662,7 @@ class App:
             log.warning("repeat cooldown check failed -- delivering", exc_info=True)
             return False
 
-    def _maybe_digest(self, source_name, key, raw, mode, severity, host):
+    def _maybe_digest(self, source_name, key, raw, mode, severity, host, tier=""):
         """Q2c coalescing decision for one freshly-persisted alert. Returns
         True when the alert was folded into its digest window (status now
         delivered_digested -- the caller must NOT queue it). Returns False
@@ -614,7 +694,7 @@ class App:
                 # remembered so the digest's "N notices" summary includes it
                 # and the earliest text isn't lost.
                 ent = {"first_at": now, "keys": [key], "lines": [_line],
-                       "host": host, "severity": severity}
+                       "host": host, "severity": severity, "tier": tier or ""}
                 self._digest[group] = ent
                 fresh = True
             else:
@@ -682,6 +762,8 @@ class App:
             payload = {"message": "\n".join(body), "severity": entry.get("severity") or "info"}
             if entry.get("host"):
                 payload["host"] = entry["host"]
+            if entry.get("tier"):
+                payload["tier"] = entry["tier"]  # the folded alerts' tier
             try:
                 self.ingest("generic", payload)
             except Exception:
@@ -736,7 +818,8 @@ class App:
                 links = alert.get("links") if isinstance(alert.get("links"), list) else []
                 ent = {"first_at": now, "count": 0, "keys": [], "lines": [],
                        "severity": severity or "unknown", "state": state,
-                       "identity": group[1], "links": links[:3]}
+                       "identity": group[1], "links": links[:3],
+                       "tier": str(alert.get("tier") or "")}
                 self._fanout[group] = ent
             ent["count"] += 1
             if len(ent["keys"]) < self._FANOUT_MAX_KEYS:
@@ -811,6 +894,8 @@ class App:
                 body.append(f"link: {lnk}")
             payload = {"message": "\n".join(body),
                        "severity": entry.get("severity") or "info"}
+            if entry.get("tier"):
+                payload["tier"] = entry["tier"]  # the folded alerts' tier
             self.ingest("generic", payload)
             self.metrics.inc("fanout_summaries")
         except Exception:
@@ -1183,9 +1268,11 @@ def _handler_factory(app):
             # deliberately NOT validated here, only in App.ingest, so this
             # HTTP layer stays a thin, mechanical query-string pass-through.
             severity_param = parse_qs(split.query).get("severity", [None])[0]
+            tier_param = parse_qs(split.query).get("tier", [None])[0]
             try:
                 status = app.ingest(source_name, payload, dict(self.headers),
-                                     default_severity=severity_param)
+                                     default_severity=severity_param,
+                                     default_tier=tier_param)
             except Exception:
                 status = 500
             if status == 200:

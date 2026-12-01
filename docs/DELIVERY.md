@@ -45,6 +45,10 @@ The engine builds one `Envelope` per alert (`nuncio/envelope.py`, `nuncio/render
 - **`brief`** (default for `ntfy`, `telegram`, `apprise`) — `title=headline`, `body=summary` truncated to ≤120 chars.
 - **`full`** (default for `email`, `slack`, `webhook`, `stdout`) — `title=headline`, `body=detail` (the complete text).
 
+- **Markdown brief**: a `brief` channel whose adapter sets `supports_markdown = True` (Apprise with `NUNCIO_APPRISE_FORMAT=markdown`) receives `envelope.brief_md` as its body when one exists: `**Issue:**`, `**Likely cause:**`, `**Next:**` (first check) and an `[Open alert]` link, at most 600 characters, cut on a line boundary. A raw-fallback alert gets `_enrichment unavailable_` plus up to three de-duplicated raw lines. Every other brief channel keeps the 120-char summary.
+- **Extra send arguments**: `send()` also receives `tier`, `state`, `source`, `group`, `link`, `alert_id` and `subtitle` as keyword arguments (all `""` when unknown). Adapters that don't use them ignore them.
+- **Channel policy**: with `NUNCIO_TIER_CHANNELS` set, `Dispatch` first narrows the configured channels to those the alert's tier selects, then applies the brief/full split. `Dispatch(..., on_result=cb)` calls `cb(channel, tier, ok)` after each channel send.
+
 Override any adapter's verbosity with `NUNCIO_DELIVERY_VERBOSITY` (a JSON object of adapter name -> `"brief"`/`"full"`; see `docs/CONFIGURATION.md`). A degraded/raw-fallback alert's body always starts with the `[enrichment unavailable]` marker line, in both brief and full rendering, and that line is never truncated -- only the summary/detail text after it is.
 
 ## Wiring it in
@@ -63,7 +67,13 @@ Inject a fake transport instead of hitting the network — see `tests/test_deliv
 
 ## Apprise adapter
 
-`NUNCIO_DELIVERY=apprise` POSTs `{"title", "body"}` to an [Apprise API](https://github.com/caronc/apprise-api) stateful notify URL, `NUNCIO_APPRISE_URL` (`http://apprise:8000/notify/<key>`). A 204 counts as failure (see above). If the key's configuration is tagged, append `?tag=<tag>` to the URL; the API reads the tag from the query string as well as from the body.
+`NUNCIO_DELIVERY=apprise` POSTs `{"title", "body", "type"}` (`type` is `failure` for critical, `warning`, `success` for ok, otherwise `info`) to an [Apprise API](https://github.com/caronc/apprise-api) stateful notify URL, `NUNCIO_APPRISE_URL` (`http://apprise:8000/notify/<key>`). A 204 counts as failure (see above). If the key's configuration is tagged, append `?tag=<tag>` to the URL; the API reads the tag from the query string as well as from the body.
+
+Optional payload fields (all off by default, see [CONFIGURATION.md](CONFIGURATION.md)): `format` (`NUNCIO_APPRISE_FORMAT`), `template` (`NUNCIO_APPRISE_TEMPLATE`: `group`, `subtitle`, `click`, `id`), and `tag` (`NUNCIO_APPRISE_TIER_TAG`: the alert's routing tier, with any `tag` removed from the URL query so the two cannot disagree).
+
+**Template values and never-lose.** Apprise API rejects the whole notify with HTTP 400 when a template value contains a control character or exceeds 1024 characters, so every value is sanitised first. If a send that carried a `template` is refused anyway, the retry drops the template: on the tier-tag path the fallback-tag retry is sent without it; on the plain path one retry without the template is made, only after an HTTP 400.
+
+**Never-lose tag fallback.** Apprise API answers `424` when a notify request's tag matches no configured URL, and `204` when the key has no configuration at all. If a tier-tagged send comes back that way (any HTTP error status, or 204) the adapter retries once with the fallback tag (`NUNCIO_APPRISE_FALLBACK_TAG`, else the URL's own `?tag=`, else untagged) and counts `nuncio_tier_fallback_total`. A timeout is never retried (the first send may have been delivered), and a connection failure is left to `Retrying`: nothing reached the server, so a different tag cannot help. The fallback happens inside one `send()`, so a successful fallback returns success and `Retrying` does not resend.
 
 If the API requires a login (`APPRISE_AUTH_REQUIRED=yes`, or a key with its own `user`/`locked` access mode in Apprise API 2.x), set `NUNCIO_APPRISE_USER` and `NUNCIO_APPRISE_PASSWORD`. They are sent as HTTP Basic auth (UTF-8, RFC 7617); with both empty no `Authorization` header is sent. Keep credentials out of the URL itself: `urllib` does not turn `user:pass@host` into a login. Basic auth over plain `http://` is readable by anything on the path, so keep the Apprise API on a private network or put it behind `https://`.
 

@@ -1,0 +1,147 @@
+"""Engine -> Envelope presentation: tier/link/subtitle/brief on the enriched
+path, and the raw fallback's headline + summary cleanup, including the
+store-backed drain/maintenance paths that have no live alert."""
+from nuncio.deadline import Deadline
+from nuncio.engine import Engine
+from nuncio.fingerprint import fingerprint
+from nuncio.llm import LLMError
+from nuncio.store import Store
+
+import pytest
+
+
+class Clock:
+    def __call__(self):
+        return 1000.0
+
+
+class LLM:
+    def __init__(self, text=None, error=None):
+        self.text, self.error = text, error
+        self.model = "m"
+        self._json_object_supported = None
+
+    def enrich(self, messages, max_tokens=400, response_format=None, timeout=None):
+        if self.error:
+            raise self.error
+        return self.text
+
+
+class Delivery:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, envelope):
+        self.sent.append(envelope)
+        return True
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(str(tmp_path / "a.db"))
+    yield s
+    s.close()
+
+
+def make(store, llm, **kw):
+    d = Delivery()
+    e = Engine(store=store, llm=llm, delivery=d, budget_s=45.0, per_attempt_s=20.0,
+               delivery_budget_s=3.0, clock=Clock(), **kw)
+    return e, d
+
+
+ALERT = {"host": "web-1", "service": "nginx", "state": "firing", "severity": "critical",
+         "output": "upstream timed out", "source": "grafana", "category": "container",
+         "tier": "p0"}
+GOOD = "nginx on web-1 is timing out upstream.\nLikely caused by an exhausted worker pool.\nNext: check worker count."
+
+
+def persist(store, key, alert, raw):
+    store.persist(key, raw, mode="enriched", source=alert.get("source"), category=alert.get("category"),
+                  severity=alert.get("severity"), fingerprint=fingerprint(alert),
+                  host=alert.get("host"), service=alert.get("service"), tier=alert.get("tier"))
+
+
+def test_enriched_envelope_carries_presentation_fields(store):
+    eng, d = make(store, LLM(GOOD), public_url="https://n.example.com/")
+    key = "grafana:abc/firing/1"
+    persist(store, key, ALERT, "raw")
+    out = eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert out == "enriched"
+    env = d.sent[0]
+    assert env.tier == "p0" and env.state == "firing" and env.source == "grafana"
+    assert env.group == "web-1"
+    assert env.link == "https://n.example.com/alert/grafana%3Aabc%2Ffiring%2F1"
+    assert env.alert_id == fingerprint(ALERT)
+    assert env.subtitle.startswith("P0 · firing · grafana")
+    assert env.brief_md.startswith("**Issue:** nginx on web-1")
+    assert "[Open alert](" in env.brief_md
+
+
+def test_enriched_envelope_without_public_url_has_no_link(store):
+    eng, d = make(store, LLM(GOOD))
+    persist(store, "k1", ALERT, "raw")
+    eng.process("k1", dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].link == ""
+    assert "Open alert" not in d.sent[0].brief_md
+
+
+def test_raw_fallback_headline_uses_display_name_and_clean_summary(store):
+    eng, d = make(store, LLM(error=LLMError("boom", retryable=False)), public_url="https://n.example.com")
+    raw = "[FIRING] web-1 / nginx — upstream timed out"
+    persist(store, "k2", ALERT, raw)
+    eng.process("k2", dict(ALERT), raw, deadline=Deadline(45.0, clock=Clock()))
+    env = d.sent[0]
+    assert env.marker is True
+    assert "web-1/nginx" in env.headline
+    assert env.summary == "upstream timed out"
+    assert env.tier == "p0"
+    assert env.brief_md.splitlines()[0] == "_enrichment unavailable_"
+    assert env.link.endswith("/alert/k2")
+
+
+def test_raw_fallback_without_alert_reads_store_metadata(store):
+    eng, d = make(store, LLM(GOOD))
+    raw = "[TRIGGERED] web-1 / nginx — upstream timed out"
+    persist(store, "k3", ALERT, raw)
+    assert eng._deliver_raw("k3", raw) == "raw"
+    env = d.sent[0]
+    assert env.tier == "p0" and env.source == "grafana"
+    assert env.host == "web-1" and env.service == "nginx"
+    assert "web-1/nginx" in env.headline
+    assert env.summary == "upstream timed out"
+    assert env.group == "web-1"
+
+
+def test_raw_fallback_never_shows_dash_host(store):
+    eng, d = make(store, LLM(GOOD))
+    alert = {"host": "-", "service": "backup-job", "severity": "warning", "source": "generic"}
+    store.persist("k4", "[ok] - / backup-job — failed", mode="enriched", source="generic",
+                  severity="warning", host=None, service="backup-job")
+    eng._deliver_raw("k4", "[ok] - / backup-job — failed", alert=alert)
+    env = d.sent[0]
+    assert " - " not in env.headline.replace("—", "")
+    assert "backup-job" in env.headline
+
+
+def test_raw_fallback_store_failure_never_blocks_delivery(store):
+    eng, d = make(store, LLM(GOOD))
+
+    def boom(key):
+        raise RuntimeError("db gone")
+    store.get_meta = boom
+    assert eng._deliver_raw("nokey", "some raw line") == "raw"
+    assert d.sent and d.sent[0].marker is True
+
+
+def test_raw_fallback_uses_next_line_when_first_is_a_pure_echo(store):
+    eng, d = make(store, LLM(GOOD))
+    alert = {"host": "10.0.0.20", "service": "Check_MK Discovery", "severity": "warning",
+             "source": "checkmk", "state": "WARN"}
+    raw = ("10.0.0.20/Check_MK Discovery \u2014 \u2705 10.0.0.20/Check_MK Discovery\n"
+           "Services vanished: 1")
+    persist(store, "k9", alert, raw)
+    eng._deliver_raw("k9", raw, alert=alert)
+    env = d.sent[0]
+    assert env.summary == "Services vanished: 1"
+    assert env.brief_md.splitlines() == ["_enrichment unavailable_", "Services vanished: 1"]
