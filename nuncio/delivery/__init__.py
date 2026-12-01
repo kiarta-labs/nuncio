@@ -193,7 +193,8 @@ class Dispatch:
                         tier=envelope.tier, state=envelope.state, source=envelope.source,
                         group=envelope.group, link=envelope.link,
                         alert_id=envelope.alert_id,
-                        subtitle=envelope.brief_subtitle or envelope.subtitle,
+                        subtitle=(envelope.brief_subtitle if verbosity == BRIEF
+                                  else envelope.subtitle),
                     ))
                 except Exception:
                     sent = False

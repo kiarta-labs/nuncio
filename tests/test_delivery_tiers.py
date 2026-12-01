@@ -90,7 +90,19 @@ def test_presentation_kwargs_forwarded_through_retrying():
     Dispatch([("apprise", Retrying(inner, retries=0), BRIEF)]).send(env(tier="p0"))
     c = inner.calls[0]
     assert (c["tier"], c["state"], c["source"], c["group"]) == ("p0", "firing", "grafana", "web-1")
-    assert (c["link"], c["alert_id"], c["subtitle"]) == ("https://n.example.com/alert/k", "abc", "P0 · firing")
+    assert (c["link"], c["alert_id"], c["subtitle"]) == ("https://n.example.com/alert/k", "abc", "")
+
+
+def test_brief_adapter_does_not_fall_back_to_the_rich_subtitle():
+    plain = Rec("apprise")
+    Dispatch([("apprise", plain, BRIEF)]).send(env())
+    assert plain.calls[0]["subtitle"] == ""
+
+
+def test_full_adapter_keeps_the_rich_subtitle():
+    full = Rec("email")
+    Dispatch([("email", full, FULL)]).send(env())
+    assert full.calls[0]["subtitle"] == "P0 · firing"
 
 
 def test_retrying_proxies_supports_markdown():
