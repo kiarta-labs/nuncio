@@ -87,7 +87,7 @@ class DeliveryAdapter:
 
 BRIEF, FULL = "brief", "full"
 DEFAULT_VERBOSITY = {
-    "ntfy": BRIEF, "telegram": BRIEF, "apprise": BRIEF,
+    "ntfy": BRIEF, "telegram": BRIEF, "apprise": BRIEF, "pushover": FULL,
     "email": FULL, "slack": FULL, "webhook": FULL, "stdout": FULL,
 }
 
@@ -221,6 +221,20 @@ class Dispatch:
         except Exception:
             return False
 
+    def maintain(self):
+        """Periodic per-adapter housekeeping (e.g. Pushover receipt polling).
+        Best-effort: one adapter's failure never blocks the others."""
+        seen = set()
+        for _name, adapter, _verbosity in self.channels:
+            target = getattr(adapter, "maintain", None)
+            if not callable(target) or id(adapter) in seen:
+                continue
+            seen.add(id(adapter))
+            try:
+                target()
+            except Exception:
+                pass
+
 
 def _truncate_brief(text, limit=_BRIEF_BODY_CAP):
     text = text or ""
@@ -276,4 +290,5 @@ from nuncio.delivery import slack  # noqa: E402,F401
 from nuncio.delivery import webhook  # noqa: E402,F401
 from nuncio.delivery import stdout  # noqa: E402,F401
 from nuncio.delivery import email  # noqa: E402,F401
+from nuncio.delivery import pushover  # noqa: E402,F401
 from nuncio.delivery.retrying import Retrying  # noqa: E402,F401
