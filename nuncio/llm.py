@@ -32,6 +32,14 @@ import urllib.error
 import urllib.request
 
 
+# Request fields a provider's `extra_body` may never override: they are owned by
+# the pipeline (model alias, prompt, output budget, response shape, transport
+# mode, tool calling). Shared with nuncio.config's startup validation.
+RESERVED_BODY_KEYS = frozenset({
+    "model", "messages", "max_tokens", "response_format", "stream", "tools", "tool_choice",
+})
+
+
 class LLMError(Exception):
     def __init__(self, message, retryable=False, status=None, body_excerpt=""):
         super().__init__(message)
@@ -94,7 +102,8 @@ def _chat_completions_url(base_url):
 
 
 class LLMClient:
-    def __init__(self, base_url, api_key, model, timeout=20, transport=None, extra_headers=None):
+    def __init__(self, base_url, api_key, model, timeout=20, transport=None, extra_headers=None,
+                 extra_body=None):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
@@ -103,6 +112,11 @@ class LLMClient:
         # NUNCIO_LLM_HEADERS — lets an operator pass vendor-specific quirks
         # (e.g. a gateway-specific provider header) without a code change.
         self.extra_headers = dict(extra_headers) if extra_headers else {}
+        # Provider-specific request fields (e.g. a switch that turns a
+        # model's reasoning off) merged into every chat-completion body,
+        # never over a reserved key. Validated at config time; filtered again
+        # here so a hand-built client can't override the pipeline's fields.
+        self.extra_body = dict(extra_body) if extra_body else {}
         # Structured-JSON capability cache (Phase A -- see nuncio.engine's
         # format ladder). None = untried; True/False = known from a prior
         # call's outcome. Lives on the CLIENT (not the engine) so it
@@ -120,6 +134,9 @@ class LLMClient:
             # on a plain text-mode call (see nuncio.engine's capability
             # fallback ladder for the caller side of this).
             body["response_format"] = response_format
+        for k, v in self.extra_body.items():
+            if k not in RESERVED_BODY_KEYS:
+                body[k] = v
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             # Empty key = no auth header (e.g. a bare local Ollama with no

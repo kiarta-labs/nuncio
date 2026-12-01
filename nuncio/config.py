@@ -45,7 +45,7 @@ from nuncio.circuit import CircuitBreaker
 from nuncio.model import normalize_tier
 from nuncio.engine import Engine, _FULL_POST_GATHER_RESERVE_S
 from nuncio.gatherer import Gatherer
-from nuncio.llm import LLMClient, _chat_completions_url
+from nuncio.llm import RESERVED_BODY_KEYS, LLMClient, _chat_completions_url
 from nuncio.redactor import (
     compile_allow_keywords,
     compile_extra_rules,
@@ -77,6 +77,7 @@ _SCHEMA = {
     "NUNCIO_LLM_CB_WINDOW_S": (300, int),
     "NUNCIO_LLM_CB_COOLDOWN_S": (60, int),
     "NUNCIO_LLM_HEADERS": ("{}", str),
+    "NUNCIO_LLM_EXTRA_BODY": ("", str),  # JSON object merged into chat-completion requests
     "NUNCIO_PROVIDERS_JSON": ("{}", str),
     "NUNCIO_LLM_PROVIDER": ("", str),
     "NUNCIO_ENRICH_FORMAT": ("auto", str),
@@ -596,7 +597,49 @@ SECRET_KEYS = frozenset(
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _API_KEY_REF_RE = re.compile(r"^[A-Z0-9_]{1,128}$")
 _MAX_PROVIDERS = 16  # metric-cardinality bound, enforced at config time
-_PROVIDER_FIELDS = frozenset({"base_url", "model", "timeout_s", "headers", "api_key_ref", "trusted"})
+_PROVIDER_FIELDS = frozenset({"base_url", "model", "timeout_s", "headers", "api_key_ref", "trusted",
+                              "extra_body"})
+_EXTRA_BODY_MAX_BYTES = 4096
+
+
+def _validate_extra_body(value, where):
+    """`value` as a validated `extra_body` dict: a JSON object with string
+    keys, at most 4 KB serialized, and no key the pipeline owns (see
+    nuncio.llm.RESERVED_BODY_KEYS). Raises ConfigError naming `where` (and the
+    reserved key, when that is the problem)."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: extra_body must be a JSON object")
+    for k in value:
+        if not isinstance(k, str):
+            raise ConfigError(f"{where}: extra_body keys must be strings")
+    reserved = sorted(k for k in value if k in RESERVED_BODY_KEYS)
+    if reserved:
+        raise ConfigError(
+            f"{where}: extra_body may not set reserved key(s) {', '.join(reserved)} "
+            f"(owned by the request pipeline)"
+        )
+    try:
+        size = len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError) as e:
+        raise ConfigError(f"{where}: extra_body is not JSON-serializable: {e}")
+    if size > _EXTRA_BODY_MAX_BYTES:
+        raise ConfigError(
+            f"{where}: extra_body is too large ({size} bytes serialized; at most "
+            f"{_EXTRA_BODY_MAX_BYTES} = 4 KB)"
+        )
+    return dict(value)
+
+
+def _redact_nested(value):
+    """`value` with every string redacted through the shared redactor,
+    recursively -- for config views of free-form nested JSON."""
+    if isinstance(value, str):
+        return redact(value)[0]
+    if isinstance(value, dict):
+        return {k: _redact_nested(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_nested(v) for v in value]
+    return value
 
 
 def _is_local_base_url(url):
@@ -673,6 +716,7 @@ def _parse_providers_registry(raw):
         trusted = entry.get("trusted", False)
         if not isinstance(trusted, bool):
             raise ConfigError(f"{where}: trusted must be true/false, not {trusted!r}")
+        extra_body = _validate_extra_body(entry["extra_body"], where) if "extra_body" in entry else {}
         out[pid] = {
             "base_url": base_url,
             "model": str(entry.get("model") or ""),
@@ -680,6 +724,7 @@ def _parse_providers_registry(raw):
             "headers": dict(headers),
             "api_key_ref": ref,
             "trusted": trusted,
+            "extra_body": extra_body,
         }
     return out
 
@@ -720,6 +765,7 @@ def _masked_providers_view(settings):
             "api_key_ref": pentry["api_key_ref"] or None,
             "key": "«set»" if getattr(settings, "provider_secrets", {}).get(pid) else "«unset»",
             "trusted": bool(pentry.get("trusted", False)),
+            "extra_body": _redact_nested(pentry.get("extra_body") or {}),
             "source": "registry",
         }
     return view
@@ -742,6 +788,7 @@ def providers_list_view(settings):
         "api_key_ref": None,
         "key": "«set»" if settings.NUNCIO_LLM_KEY else "«unset»",
         "trusted": False,
+        "extra_body": _redact_nested(getattr(settings, "llm_extra_body", {}) or {}),
         "source": "legacy",
     }]
     if settings.NUNCIO_KNOWLEDGE_URL:
@@ -765,6 +812,21 @@ def providers_list_view(settings):
             "source": "legacy",
         })
     return seeded
+
+
+def provider_extra_body_for_test(settings, pid):
+    """The `extra_body` the provider probe (GET /providers/{id}/test) must
+    send so it exercises the same request shape the pipeline does: the
+    registry entry's, or the plane's effective one for the private/knowledge/
+    assist pseudo-ids. {} for an unknown id."""
+    if settings is None:
+        return {}
+    registry = getattr(settings, "provider_registry", None) or {}
+    if pid in registry:
+        return dict(registry[pid].get("extra_body") or {})
+    attr = {"private": "private_extra_body", "knowledge": "knowledge_extra_body",
+            "assist": "assist_extra_body"}.get(pid)
+    return dict(getattr(settings, attr, {}) or {}) if attr else {}
 
 
 def resolve_provider_for_test(settings, pid):
@@ -1210,6 +1272,19 @@ class Settings:
             self.llm_headers = json.loads(self.NUNCIO_LLM_HEADERS or "{}")
         except ValueError:
             raise ConfigError(f"NUNCIO_LLM_HEADERS is not valid JSON: {self.NUNCIO_LLM_HEADERS!r}")
+        # NUNCIO_LLM_EXTRA_BODY: the legacy single-provider counterpart of a
+        # registry entry's `extra_body`, treated like NUNCIO_LLM_HEADERS --
+        # it belongs to the private plane's legacy endpoint only and is
+        # never inherited by a registry provider or the other planes.
+        _raw_eb = str(self.NUNCIO_LLM_EXTRA_BODY or "").strip()
+        if _raw_eb:
+            try:
+                _eb = json.loads(_raw_eb)
+            except ValueError:
+                raise ConfigError(f"NUNCIO_LLM_EXTRA_BODY is not valid JSON: {self.NUNCIO_LLM_EXTRA_BODY!r}")
+            self.llm_extra_body = _validate_extra_body(_eb, "NUNCIO_LLM_EXTRA_BODY")
+        else:
+            self.llm_extra_body = {}
         # NUNCIO_WEBHOOK_HEADERS is UI-editable (type "json") -- once an
         # override has been applied its value is already a parsed dict, not
         # the raw env string, so both shapes are accepted here.
@@ -1327,6 +1402,10 @@ class Settings:
             self.NUNCIO_LLM_URL, self.NUNCIO_LLM_KEY, self.NUNCIO_LLM_MODEL,
             self.NUNCIO_LLM_TIMEOUT_S, self.llm_headers,
         )
+        self.private_extra_body = (
+            dict(self.provider_registry[self.NUNCIO_LLM_PROVIDER].get("extra_body") or {})
+            if self.NUNCIO_LLM_PROVIDER else dict(self.llm_extra_body)
+        )
         # P1: per-alert trust is captured at ingest from this flag (see
         # nuncio.server.App.ingest) -- never re-resolved mid-pipeline.
         self.private_trusted = bool(
@@ -1343,9 +1422,11 @@ class Settings:
             self.knowledge_model = _kp["model"] or self.private_model
             self.knowledge_timeout_s = _kp["timeout_s"] or self.NUNCIO_LLM_TIMEOUT_S
             self._knowledge_headers = dict(_kp["headers"])
+            self.knowledge_extra_body = dict(_kp.get("extra_body") or {})
         else:
             self.knowledge_timeout_s = self.NUNCIO_LLM_TIMEOUT_S
             self._knowledge_headers = {}
+            self.knowledge_extra_body = {}
         if self.NUNCIO_ASSIST_PROVIDER:
             _ap = self.provider_registry[self.NUNCIO_ASSIST_PROVIDER]
             self.assist_url = _ap["base_url"]
@@ -1353,12 +1434,14 @@ class Settings:
             self.assist_model = _ap["model"] or self.NUNCIO_ASSIST_MODEL
             self.assist_timeout_s = _ap["timeout_s"] or self.NUNCIO_ASSIST_TIMEOUT_S
             self._assist_headers = dict(_ap["headers"])
+            self.assist_extra_body = dict(_ap.get("extra_body") or {})
         else:
             self.assist_url = self.NUNCIO_ASSIST_URL
             self.assist_key = self.NUNCIO_ASSIST_KEY
             self.assist_model = self.NUNCIO_ASSIST_MODEL
             self.assist_timeout_s = self.NUNCIO_ASSIST_TIMEOUT_S
             self._assist_headers = {}
+            self.assist_extra_body = {}
 
         self.yaml = {}
         if self.NUNCIO_CONFIG:
@@ -1557,6 +1640,7 @@ def apply_changes(app, set_map, reset_list=None):
                 rebuilt["llm"] = LLMClient(
                     candidate.private_url, candidate.private_key, candidate.private_model,
                     timeout=candidate.private_timeout_s, extra_headers=candidate.private_headers,
+                    extra_body=candidate.private_extra_body,
                 )
                 rebuilt["router"] = build_router(candidate)
                 rebuilt["knowledge_llm"] = build_knowledge_llm(candidate)
@@ -2112,6 +2196,7 @@ def build_knowledge_llm(settings):
             settings.knowledge_url, settings.knowledge_key, settings.knowledge_model,
             timeout=settings.knowledge_timeout_s,
             extra_headers=settings._knowledge_headers,
+            extra_body=settings.knowledge_extra_body,
         )
     return None
 
@@ -2131,6 +2216,7 @@ def build_assist(settings, dispatch, store, metrics=None):
         settings.assist_url, settings.assist_key, settings.assist_model,
         timeout=settings.assist_timeout_s,
         extra_headers=settings._assist_headers,
+        extra_body=settings.assist_extra_body,
     )
     client = AssistClient(llm)
     table = settings.yaml.get("classification_table") if isinstance(settings.yaml, dict) else None
@@ -2250,6 +2336,7 @@ def build_app(settings=None, clock=None):
     llm = LLMClient(
         settings.private_url, settings.private_key, settings.private_model,
         timeout=settings.private_timeout_s, extra_headers=settings.private_headers,
+        extra_body=settings.private_extra_body,
     )
     metrics = Metrics()
     delivery = build_delivery(settings, metrics=metrics)
