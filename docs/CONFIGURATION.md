@@ -26,7 +26,23 @@ Mechanics: trust is captured per-alert at ingest and rides the work queue (a liv
 | `NUNCIO_LLM_CB_WINDOW_S` | `300` | Sliding window (seconds) over which retryable LLM failures are counted. |
 | `NUNCIO_LLM_CB_COOLDOWN_S` | `60` | Time (seconds) the circuit stays open — enrichment fails fast to the raw fallback — before one half-open probe call decides recovery. |
 | `NUNCIO_LLM_HEADERS` | `{}` | Extra HTTP headers sent with every LLM request, as a JSON object string. |
-| `NUNCIO_PROVIDERS_JSON` | `{}` | **Provider registry** (env-only, restart to change): a JSON object mapping a short provider id to `{base_url, model, timeout_s, headers, api_key_ref, trusted}`. Secrets never live here — `api_key_ref` names an environment variable resolved at boot (absent ref = unauthenticated; present-but-unresolvable ref against a non-local endpoint is a fatal `ConfigError`; warn-only when local). At most 16 providers. Per-plane selectors below choose among registry ids; empty selector = the legacy trio on that row. When no registry is configured the providers pane shows the legacy wiring as read-only inventory. |
+| `NUNCIO_LLM_EXTRA_BODY` | `""` | Extra request fields merged into every private-plane chat-completion body, as a JSON object string (env-only). The legacy single-provider counterpart of a registry entry's `extra_body` (see below): used only when no `NUNCIO_LLM_PROVIDER` is selected, and — like `NUNCIO_LLM_HEADERS` — never inherited by a registry provider or by the knowledge/assist planes. Same validation as `extra_body`. |
+| `NUNCIO_PROVIDERS_JSON` | `{}` | **Provider registry** (env-only, restart to change): a JSON object mapping a short provider id to `{base_url, model, timeout_s, headers, api_key_ref, trusted, extra_body}`. Secrets never live here — `api_key_ref` names an environment variable resolved at boot (absent ref = unauthenticated; present-but-unresolvable ref against a non-local endpoint is a fatal `ConfigError`; warn-only when local). At most 16 providers. Per-plane selectors below choose among registry ids; empty selector = the legacy trio on that row. When no registry is configured the providers pane shows the legacy wiring as read-only inventory. |
+
+### Provider request fields (`extra_body`)
+
+Some OpenAI-compatible gateways and models reason by default, and the reasoning tokens count against `max_tokens`: the visible answer then comes back empty or truncated. Each provider can carry an optional `extra_body` object, merged into every chat-completion request that provider serves (private enrichment, the knowledge plane, the assist plane, the provider test probe and the enrichment canary), so you can pass provider-specific fields such as one that switches reasoning off:
+
+```json
+{"fast": {"base_url": "https://gateway.example.com/v1", "model": "my-model",
+          "extra_body": {"reasoning": {"enabled": false}}},
+ "other": {"base_url": "https://api.example.com/v1",
+           "extra_body": {"thinking": {"type": "disabled"}}}}
+```
+
+(That is the value of `NUNCIO_PROVIDERS_JSON`.) Without a registry, set `NUNCIO_LLM_EXTRA_BODY='{"reasoning": {"enabled": false}}'` for the private plane.
+
+Rules, checked at startup (a violation is a fatal `ConfigError`): it must be a JSON object with string keys, at most 4 KB serialized, and it may not set `model`, `messages`, `max_tokens`, `response_format`, `stream`, `tools` or `tool_choice` — those belong to the request pipeline. The request is built first and the extra fields are added after it, so they can add or replace other fields but never those. Like `headers`, `extra_body` is never inherited from the legacy env: an entry that needs it states it. Providers without it send exactly the request they always did. The effective-config log and `/providers.json` show each provider's `extra_body` with string values passed through the redactor, but keep credentials out of it anyway.
 
 ## Knowledge plane (optional second LLM)
 

@@ -1365,7 +1365,8 @@ def _handler_factory(app):
             from nuncio.llm import LLMClient
             bound = min(timeout_s or 10.0, 15.0)
             client = LLMClient(base_url, key or "", model or "default", timeout=bound,
-                               extra_headers=headers or {})
+                               extra_headers=headers or {},
+                               extra_body=_config.provider_extra_body_for_test(app.settings, unquote(pid or "")))
             start = time.monotonic()
             try:
                 raw = client.enrich([{"role": "user", "content": "ping"}],
