@@ -63,10 +63,15 @@ class Email(DeliveryAdapter):
 
     def _subject(self, title, tier, severity):
         base = _header(title or "Nuncio alert")
-        base = re.sub(r"^[^\w]+", "", base, count=1).strip() or "Nuncio alert"
-        if tier and not base.startswith("["):
+        # Strip a leading severity emoji, but preserve an existing bracket
+        # prefix: Dispatch passes `email_subject`, already `[TIER] …`, and a
+        # blind `^[^\w]+` strip would leave `P1M]` and add a second `[P1M]`.
+        base = re.sub(r"^[^\w\[]+", "", base, count=1).strip() or "Nuncio alert"
+        if base.startswith("["):
+            pass  # already tier/OK-prefixed by build_email_subject
+        elif tier:
             base = f"[{str(tier).upper()}] {base}"
-        elif str(severity).lower() == "ok" and not base.startswith("["):
+        elif str(severity).lower() == "ok":
             base = f"[OK] {base}"
         if self.subject_prefix:
             base = f"{self.subject_prefix} {base}"

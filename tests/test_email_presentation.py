@@ -52,6 +52,9 @@ def test_html_has_the_expected_blocks_and_escapes_hostile_content():
     assert "Raw alert" in html
     assert "&lt;script&gt;alert" in html
     assert "<script>alert" not in html
+    # The headline leads the header band so Mail notification previews start
+    # with the alert, not the tier/severity chips.
+    assert html.index("<h1") < html.index(">P0</span>")
 
 
 def test_html_omits_non_http_links():
@@ -141,6 +144,12 @@ def test_email_adapter_ok_subject_and_crlf_guard():
     msg = FakeSMTP.instances[1].sent[0]
     assert "\r" not in msg["Subject"] and "\n" not in msg["Subject"]
     assert not msg["Bcc"]
+
+
+def test_email_adapter_does_not_double_a_tier_prefix():
+    a = email_adapter()
+    a.send("[P1M] svr/nuncio — GPU hot", "plain", "warning", tier="p1m")
+    assert FakeSMTP.instances[0].sent[0]["Subject"] == "[Nuncio] [P1M] svr/nuncio — GPU hot"
 
 
 class Rec:
