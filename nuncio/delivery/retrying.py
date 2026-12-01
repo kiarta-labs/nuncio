@@ -40,6 +40,14 @@ class Retrying:
         # Same reason as `durable`: Dispatch reads this off the wrapper.
         return bool(getattr(self.adapter, "supports_markdown", False))
 
+    def maintain(self):
+        # Periodic housekeeping (Pushover receipt polling) travels through
+        # the same wrapper the Dispatch holds.
+        target = getattr(self.adapter, "maintain", None)
+        if callable(target):
+            return target()
+        return None
+
     def send(self, title, body, severity="unknown", **kw):
         attempts = self.retries + 1
         adapter_cls = getattr(self.adapter, "__class__", self.adapter).__name__

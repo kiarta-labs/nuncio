@@ -140,8 +140,14 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_EMAIL_SUBJECT_PREFIX` | `""` | Prepended to the subject, e.g. `[Nuncio]`. The tier prefix (`[P0]`, `[OK]`) follows. |
 | `NUNCIO_EMAIL_REPLY_TO` | `""` | `Reply-To` address; empty uses `NUNCIO_EMAIL_FROM`. |
 | `NUNCIO_EMAIL_MAX_BYTES` | `100000` | Cap on the HTML email; evidence is dropped least-important-first, then a hard byte cut as last resort. Gmail clips around 102 KB. |
+| `NUNCIO_PUSHOVER_TOKEN` | `""` | Pushover application token. |
+| `NUNCIO_PUSHOVER_USER` | `""` | Pushover user key. |
+| `NUNCIO_PUSHOVER_DEVICE` | `""` | Optional device name; empty sends to every device. |
+| `NUNCIO_PUSHOVER_SOUND` | `siren` | Sound for an emergency (priority 2) message. |
+| `NUNCIO_PUSHOVER_RETRY` | `60` | Seconds between repeats of an unacknowledged P0 (Pushover minimum 30). |
+| `NUNCIO_PUSHOVER_EXPIRE` | `3600` | Seconds an unacknowledged P0 may repeat (Pushover maximum 10800). |
 | `NUNCIO_DELIVERY_VERBOSITY` | `{}` | JSON object of adapter name -> `"brief"` \| `"full"`, overlaying the built-in default (`ntfy`/`telegram`/`apprise` = brief; `email`/`slack`/`webhook`/`stdout` = full). An unknown adapter name logs a startup warning; an invalid value is a fatal `ConfigError`. |
-| `NUNCIO_DELIVERY_TIMEOUT_S` | `30` | Socket timeout for the HTTP-based delivery adapters (`apprise`, `ntfy`, `telegram`, `slack`, `webhook`); not used by `email` (its own SMTP timeout) or `stdout` (no transport). |
+| `NUNCIO_DELIVERY_TIMEOUT_S` | `30` | Socket timeout for the HTTP-based delivery adapters (`apprise`, `ntfy`, `telegram`, `slack`, `webhook`, `pushover`); not used by `email` (its own SMTP timeout) or `stdout` (no transport). |
 | `NUNCIO_DELIVERY_RETRIES` | `3` | Extra send attempts after the first, with exponential backoff, wired into the shared `Retrying` wrapper. A timeout is never retried regardless of this value -- the send may have already reached the channel, and the POST is not idempotent (see `SendTimeout` in `nuncio/delivery/__init__.py`). |
 | `NUNCIO_FLAP_THRESHOLD` | `0` | Number of alternating problem/ok deliveries for the same alert fingerprint within `NUNCIO_FLAP_WINDOW_S` before flap suppression kicks in. `0` disables the feature entirely -- nothing is ever suppressed. Grouping is by fingerprint (`nuncio.fingerprint`), never by rendered text. |
 | `NUNCIO_FLAP_WINDOW_S` | `10800` (3h) | Backward window the flap threshold is counted over. |

@@ -135,6 +135,8 @@ class Metrics:
         self.tier_invalid = 0
         self.tier_fallback = 0
         self.tier_policy_empty = 0
+        # Pushover emergency receipts: state -> count (acknowledged/expired/gone).
+        self.pushover_ack = {}
         # (channel, tier, outcome) -> sends. Fed by the Dispatch result
         # callback; tier is "" for an untiered alert.
         self.delivery_by = {}
@@ -201,6 +203,8 @@ class Metrics:
             for (chan, tier, outcome), n in sorted(self.delivery_by.items()):
                 lines.append(
                     f'nuncio_delivery_total{{channel="{chan}",tier="{tier}",outcome="{outcome}"}} {n}')
+            for state, n in sorted(self.pushover_ack.items()):
+                lines.append(f'nuncio_pushover_ack_total{{state="{state}"}} {n}')
             for (route, outcome), n in sorted(self.logs_route.items()):
                 lines.append(f'nuncio_logs_route_total{{route="{route}",outcome="{outcome}"}} {n}')
             if self.canary_enabled:
@@ -1123,6 +1127,15 @@ class App:
                     assist.sweep_orphans()
                 except Exception:
                     self.metrics.inc("failures", "maintenance")
+
+            # Delivery-side housekeeping (Pushover receipt polling). Its own
+            # isolation: a push-service outage must never starve the sweep.
+            try:
+                maintain = getattr(getattr(self.engine, "delivery", None), "maintain", None)
+                if callable(maintain):
+                    maintain()
+            except Exception:
+                self.metrics.inc("failures", "maintenance")
 
             try:
                 self.store.purge_delivered(self.wall_clock() - self.retention_s)

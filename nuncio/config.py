@@ -130,6 +130,12 @@ _SCHEMA = {
     "NUNCIO_EMAIL_SUBJECT_PREFIX": ("", str),
     "NUNCIO_EMAIL_REPLY_TO": ("", str),
     "NUNCIO_EMAIL_MAX_BYTES": (100000, int),
+    "NUNCIO_PUSHOVER_TOKEN": ("", str),
+    "NUNCIO_PUSHOVER_USER": ("", str),
+    "NUNCIO_PUSHOVER_DEVICE": ("", str),
+    "NUNCIO_PUSHOVER_SOUND": ("siren", str),
+    "NUNCIO_PUSHOVER_RETRY": (60, int),
+    "NUNCIO_PUSHOVER_EXPIRE": (3600, int),
     "NUNCIO_DELIVERY_VERBOSITY": ("{}", str),
     "NUNCIO_DELIVERY_TIMEOUT_S": (30.0, float),
     "NUNCIO_DELIVERY_RETRIES": (3, int),
@@ -370,6 +376,21 @@ UI_EDITABLE = {
                                    group="delivery", label="Email Reply-To"),
     "NUNCIO_EMAIL_MAX_BYTES": _spec("NUNCIO_EMAIL_MAX_BYTES", category="config", type="int", min=10000,
                                     max=500000, group="delivery", label="Email HTML cap (bytes)"),
+    "NUNCIO_PUSHOVER_TOKEN": _spec("NUNCIO_PUSHOVER_TOKEN", category="live", type="str", secret=True,
+                                   group="delivery", label="Pushover application token"),
+    "NUNCIO_PUSHOVER_USER": _spec("NUNCIO_PUSHOVER_USER", category="live", type="str", secret=True,
+                                  group="delivery", label="Pushover user key"),
+    "NUNCIO_PUSHOVER_DEVICE": _spec("NUNCIO_PUSHOVER_DEVICE", category="config", type="str",
+                                    group="delivery", label="Pushover device name",
+                                    help="Optional device name; empty sends to every device on the account."),
+    "NUNCIO_PUSHOVER_SOUND": _spec("NUNCIO_PUSHOVER_SOUND", category="config", type="str",
+                                   group="delivery", label="Pushover emergency sound"),
+    "NUNCIO_PUSHOVER_RETRY": _spec("NUNCIO_PUSHOVER_RETRY", category="config", type="int", min=30, max=900,
+                                   group="delivery", label="Pushover emergency retry (seconds)",
+                                   help="How often an unacknowledged P0 repeats. Pushover's minimum is 30."),
+    "NUNCIO_PUSHOVER_EXPIRE": _spec("NUNCIO_PUSHOVER_EXPIRE", category="config", type="int", min=60, max=10800,
+                                    group="delivery", label="Pushover emergency expiry (seconds)",
+                                    help="How long an unacknowledged P0 may repeat. Pushover's maximum is 10800."),
     "NUNCIO_DELIVERY_VERBOSITY": _spec("NUNCIO_DELIVERY_VERBOSITY", category="live", type="json", group="delivery",
                                        label="Per-adapter verbosity override (JSON)",
                                        help='JSON map of adapter name -> "brief" | "full", overlaying the built-in '
@@ -1541,6 +1562,8 @@ _DELIVERY_KEYS = frozenset({
     "NUNCIO_WEBHOOK_URL", "NUNCIO_WEBHOOK_HEADERS", "NUNCIO_WEBHOOK_TEMPLATE", "NUNCIO_DELIVERY_TITLE",
     "NUNCIO_EMAIL_SMTP_HOST", "NUNCIO_EMAIL_SMTP_PORT", "NUNCIO_EMAIL_USER", "NUNCIO_EMAIL_PASSWORD",
     "NUNCIO_EMAIL_FROM", "NUNCIO_EMAIL_TO", "NUNCIO_EMAIL_TLS", "NUNCIO_DELIVERY_VERBOSITY",
+    "NUNCIO_PUSHOVER_TOKEN", "NUNCIO_PUSHOVER_USER", "NUNCIO_PUSHOVER_DEVICE",
+    "NUNCIO_PUSHOVER_SOUND", "NUNCIO_PUSHOVER_RETRY", "NUNCIO_PUSHOVER_EXPIRE",
     "NUNCIO_DELIVERY_TIMEOUT_S", "NUNCIO_DELIVERY_RETRIES",
 })
 _GATHERER_KEYS = frozenset({
@@ -1927,6 +1950,14 @@ def _delivery_cfg_by_name(settings):
                   "subject_prefix": settings.NUNCIO_EMAIL_SUBJECT_PREFIX,
                   "reply_to": settings.NUNCIO_EMAIL_REPLY_TO,
                   "max_bytes": settings.NUNCIO_EMAIL_MAX_BYTES},
+        "pushover": {"token": settings.NUNCIO_PUSHOVER_TOKEN,
+                     "user": settings.NUNCIO_PUSHOVER_USER,
+                     "device": settings.NUNCIO_PUSHOVER_DEVICE,
+                     "sound": settings.NUNCIO_PUSHOVER_SOUND,
+                     "retry": settings.NUNCIO_PUSHOVER_RETRY,
+                     "expire": settings.NUNCIO_PUSHOVER_EXPIRE,
+                     "timeout": http_timeout,
+                     "state_path": os.path.join(settings.NUNCIO_DATA_DIR, "pushover-receipts.json")},
         "stdout": {},
     }
 
@@ -1943,6 +1974,7 @@ def build_delivery(settings, metrics=None):
     cfg_by_name = _delivery_cfg_by_name(settings)
     if metrics is not None:
         cfg_by_name["apprise"]["on_fallback"] = lambda: metrics.inc("tier_fallback")
+        cfg_by_name["pushover"]["on_ack"] = lambda state: metrics.inc("pushover_ack", state)
     channels = []
     for name in settings.delivery_names:
         if delivery_ring.get(name) is None:

@@ -1,6 +1,6 @@
 # Writing a delivery adapter
 
-A delivery adapter sends an already-rendered title/body to one notification channel. Nuncio ships adapters for Apprise, ntfy, Telegram, Slack, a generic webhook, email, and stdout.
+A delivery adapter sends an already-rendered title/body to one notification channel. Nuncio ships adapters for Apprise, ntfy, Telegram, Slack, native Pushover, a generic webhook, email, and stdout.
 
 ## The interface
 
@@ -85,3 +85,14 @@ If the API requires a login (`APPRISE_AUTH_REQUIRED=yes`, or a key with its own 
 This is at-least-once delivery: if the SMTP server accepts the message but the connection then times out before this call returns, the `Retrying` wrapper sees a failure and resends — a rare duplicate is accepted as the price of never silently losing an alert.
 
 **Alternative:** if you already run an [Apprise](https://github.com/caronc/apprise) gateway (Nuncio's `apprise` adapter talks to one), a `mailto://` Apprise URL gets you email delivery with zero SMTP config in Nuncio itself - use the `email` adapter above only for a bare install with no Apprise gateway in front of it. For per-tier routing, `NUNCIO_TIER_CHANNELS` can send `p0`/`p1m` to `["apprise","email"]` and `*` to `["apprise"]`.
+
+## Pushover adapter
+
+`NUNCIO_DELIVERY=pushover` talks to Pushover's own JSON API: `NUNCIO_PUSHOVER_TOKEN` (application token), `NUNCIO_PUSHOVER_USER` (user key), optional `NUNCIO_PUSHOVER_DEVICE`, `NUNCIO_PUSHOVER_SOUND` (`siren`), `NUNCIO_PUSHOVER_RETRY` (60 s), and `NUNCIO_PUSHOVER_EXPIRE` (3600 s).
+
+- A **firing P0** (`tier=p0`) is `priority=2`: it repeats every `retry` seconds until acknowledged, for at most `expire` seconds. The returned `receipt` is stored in `pushover-receipts.json` under the data dir.
+- Any **other firing** is `priority=1` (high) -- never emergency.
+- A **recovery** (`severity=ok`, or a resolved state) is `priority=0`; the stored receipt is cancelled first (`/1/receipts/<receipt>/cancel.json`) so a short outage does not ring for an hour. `cancel_by_tag` is used only when no receipt is stored.
+- The message carries `html=1` (escaped text with `<br>` line breaks, 1024 chars), the alert link as the single tap target (`url`/`url_title`), and a state-independent episode tag (`source|host|service`) -- not the alert fingerprint, which includes the lifecycle state and therefore differs between a firing and its resolve.
+
+`maintain()` (called by the server's maintenance loop) polls stored receipts no faster than every 5 s until acknowledged or expired, counts `nuncio_pushover_ack_total{state}`, and prunes old rows. A 2xx response with an unparseable body is treated as delivered and never retried -- a duplicate emergency ring is worse than a missing receipt, which the tag fallback covers.
