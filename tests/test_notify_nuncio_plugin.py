@@ -488,3 +488,49 @@ def test_spooled_record_never_contains_apprise_credentials(tmp_path, monkeypatch
     assert len(files) == 1
     with open(files[0], encoding="utf-8") as f:
         assert "s3cret" not in f.read()
+
+
+# --- parameter 1 may carry a query string (e.g. a routing tier) ---
+
+def test_ingest_url_without_query_is_unchanged():
+    assert notify_nuncio.ingest_url("http://nuncio:8095") == "http://nuncio:8095/ingest/checkmk"
+    assert notify_nuncio.ingest_url("http://nuncio:8095/") == "http://nuncio:8095/ingest/checkmk"
+    assert notify_nuncio.ingest_url("https://n.example.com/base") == "https://n.example.com/base/ingest/checkmk"
+
+
+def test_ingest_url_keeps_the_query_after_the_path():
+    assert notify_nuncio.ingest_url("http://nuncio:8095?tier=p2") == "http://nuncio:8095/ingest/checkmk?tier=p2"
+    assert notify_nuncio.ingest_url("http://nuncio:8095/?tier=p2&severity=warning") == \
+        "http://nuncio:8095/ingest/checkmk?tier=p2&severity=warning"
+    assert notify_nuncio.ingest_url("https://n.example.com/base?tier=p2") == \
+        "https://n.example.com/base/ingest/checkmk?tier=p2"
+
+
+def test_main_posts_to_ingest_with_the_query(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUNCIO_PLUGIN_SPOOL_DIR", str(tmp_path))
+    _notify_env(monkeypatch)
+    monkeypatch.setenv("NOTIFY_PARAMETER_1", "http://nuncio:8095?tier=p2")
+    fake = FakeTransport(nuncio_ok=True, apprise_ok=True)
+    monkeypatch.setattr(notify_nuncio, "post", fake)
+    assert notify_nuncio.main() == 0
+    assert fake.calls == ["http://nuncio:8095/ingest/checkmk?tier=p2"]
+
+
+def test_main_without_query_posts_to_the_plain_ingest_url(tmp_path, monkeypatch):
+    monkeypatch.setenv("NUNCIO_PLUGIN_SPOOL_DIR", str(tmp_path))
+    _notify_env(monkeypatch)
+    monkeypatch.setenv("NOTIFY_PARAMETER_1", "http://nuncio:8095")
+    fake = FakeTransport(nuncio_ok=True, apprise_ok=True)
+    monkeypatch.setattr(notify_nuncio, "post", fake)
+    notify_nuncio.main()
+    assert fake.calls == ["http://nuncio:8095/ingest/checkmk"]
+
+
+def test_spool_drain_redelivers_with_the_query(tmp_path, monkeypatch):
+    notify_nuncio.spool_write(str(tmp_path), {"key_hint": "h", "notification": {"NOTIFY_HOSTNAME": "h"},
+                                              "title": "t", "body": "b", "kind": "failure"})
+    fake = FakeTransport(nuncio_ok=True, apprise_ok=True)
+    monkeypatch.setattr(notify_nuncio, "post", fake)
+    assert notify_nuncio.spool_drain(str(tmp_path), "http://nuncio:8095?tier=p2", "",
+                                     "http://apprise/notify", timeout=1, limit=10) == 1
+    assert fake.calls == ["http://nuncio:8095/ingest/checkmk?tier=p2"]

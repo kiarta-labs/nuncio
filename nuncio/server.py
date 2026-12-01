@@ -137,6 +137,8 @@ class Metrics:
         # (channel, tier, outcome) -> sends. Fed by the Dispatch result
         # callback; tier is "" for an untiered alert.
         self.delivery_by = {}
+        # Subject-targeted log routes: (route name, outcome) -> queries.
+        self.logs_route = {}
         # Enrichment canary (nuncio.canary): rendered only once a Canary is
         # attached, so an install without one exports no canary series.
         self.canary_enabled = False
@@ -147,6 +149,10 @@ class Metrics:
     def record_delivery(self, channel, tier, ok):
         """Dispatch result callback: count one per-channel send outcome."""
         self.inc("delivery_by", (str(channel), str(tier or ""), "ok" if ok else "fail"))
+
+    def record_logs_route(self, route, outcome):
+        """Log-client route callback: hit | empty | error."""
+        self.inc("logs_route", (str(route), str(outcome)))
 
     def record_canary(self, ok, llm_ms=None, wall_time=None):
         with self._lock:
@@ -194,6 +200,8 @@ class Metrics:
             for (chan, tier, outcome), n in sorted(self.delivery_by.items()):
                 lines.append(
                     f'nuncio_delivery_total{{channel="{chan}",tier="{tier}",outcome="{outcome}"}} {n}')
+            for (route, outcome), n in sorted(self.logs_route.items()):
+                lines.append(f'nuncio_logs_route_total{{route="{route}",outcome="{outcome}"}} {n}')
             if self.canary_enabled:
                 for outcome in ("ok", "fail"):
                     lines.append(f'nuncio_canary_total{{outcome="{outcome}"}} {self.canary[outcome]}')

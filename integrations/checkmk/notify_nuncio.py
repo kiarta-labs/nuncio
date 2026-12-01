@@ -16,7 +16,10 @@ Install (the notifications directory is auto-scanned by CheckMK):
 Then create a notification rule (Setup > Notifications) using the method
 "notify_nuncio" with these parameters:
 
-    Parameter 1  Nuncio base URL         (default: http://nuncio:8095)
+    Parameter 1  Nuncio base URL         (default: http://nuncio:8095; may carry
+                                         a query string such as
+                                         http://nuncio:8095?tier=p2, which is
+                                         passed on to the ingest endpoint)
     Parameter 2  Nuncio ingest token     (optional; sent as X-Auth-Token)
     Parameter 3  Apprise fallback URL   (optional but recommended; the raw
                                          alert is delivered here if Nuncio is
@@ -55,11 +58,23 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 
 def env(key, default=""):
     return os.environ.get(key, default)
+
+
+def ingest_url(base):
+    """The Nuncio ingest URL for parameter 1. `base` may carry a query
+    string (`http://nuncio:8095?tier=p2`): the path is appended BEFORE the
+    query, so the query reaches Nuncio's ingest endpoint
+    (`.../ingest/checkmk?tier=p2`). A base without a query yields exactly
+    `<base>/ingest/checkmk`."""
+    parts = urllib.parse.urlsplit(str(base or ""))
+    path = parts.path.rstrip("/") + "/ingest/checkmk"
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
 def post(url, payload, headers, timeout):
@@ -274,7 +289,7 @@ def spool_drain(directory, nuncio_url, ingest_token, fallback_url, timeout=10, l
             if ingest_token:
                 headers["X-Auth-Token"] = ingest_token
             try:
-                code = post(nuncio_url + "/ingest/checkmk", notification, headers, timeout)
+                code = post(ingest_url(nuncio_url), notification, headers, timeout)
                 delivered = 200 <= code < 300
             except Exception:  # noqa: BLE001 -- fall through to the Apprise leg
                 delivered = False
@@ -337,7 +352,7 @@ def main():
         headers["X-Auth-Token"] = ingest_token
 
     try:
-        code = post(nuncio_url + "/ingest/checkmk", notification, headers, 10)
+        code = post(ingest_url(nuncio_url), notification, headers, 10)
         if 200 <= code < 300:
             print("Nuncio ingest -> HTTP {}".format(code))
             return 0

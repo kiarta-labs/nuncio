@@ -313,6 +313,39 @@ Notes on what each backend actually queries, since neither log stores nor metric
 - **checkmk**: fetches the live status of the host object and, if a service is known, the service object, and reports state/plugin-output/last-check/ack/downtime fields as summary lines.
 - **docker**: inspects the named container (status, restart count, exit code, start time) and tails its recent stdout/stderr log lines (demultiplexed from Docker's framed log format).
 
+### Subject-targeted log evidence (OpenObserve)
+
+By default the log collector text-matches the alert's host and unit across the whole configured stream, which returns lines from unrelated containers that merely mention the name, and cannot reach logs whose subject is not a container (a network device that logs to a syslog stream under its own name, a Windows host with its own stream). Three optional keys fix that. All are off by default; with none of them set the generated SQL and the bundle are unchanged, except that ANSI escape sequences are now always stripped from every log line (the colour codes some containers write cost tokens and say nothing). They apply to the `openobserve` backend only; the `loki` backend ignores them. All three are read at startup (environment only).
+
+| Variable | Default | Description |
+|---|---|---|
+| `NUNCIO_LOGS_ROUTES` | `""` | JSON list of routes, tried in order. The first route that returns rows supplies the "Recent logs" section; if none does, the normal text query runs. See below. |
+| `NUNCIO_HOST_ALIASES` | `""` | JSON object mapping a host as the alert names it to the name the logs use, e.g. `{"10.0.0.17": "office-switch"}`. Applied to the host before route matching only; display and correlation keep the original host. |
+| `NUNCIO_LOGS_EXCLUDE_UNITS` | `""` | Comma-separated unit (container) names to leave out of the text query and out of routes against the configured stream, e.g. `grafana,gatus,apprise`: monitoring pipeline containers that echo every alert back. Rows with no unit value are kept. Never applied when the alert's own subject is one of the excluded units. |
+
+A route is an object:
+
+```json
+[
+  {"name": "container", "match": "@container", "stream": "docker", "field": "container_name"},
+  {"name": "gateway", "match": "^(gw|router)\\b", "stream": "syslog", "field": "host", "value": "gw"},
+  {"name": "devices", "match": "@host", "stream": "syslog", "field": "host"},
+  {"name": "win", "match": "^pc-", "stream": "winlog", "field": "host", "text_field": "body",
+   "filter": {"field": "level", "in": ["Warning", "Error"]}}
+]
+```
+
+- `name`: `[A-Za-z0-9_-]{1,32}`; labels the metric.
+- `match`: a case-insensitive regex (at most 200 characters, compiled at startup) tested against the alert's alias-resolved host, then its service; or `"@container"` (the subject is the alert's resolved unit); or `"@host"` (the subject is the alert's host).
+- `@container` and `@host` are accepted only when the subject is one of the distinct values of `field` actually present in `stream` (compared case-insensitively; the discovered spelling is used in the query). For `@container`, the unit exactly as the alert spells it is tried before the normalized one (which lowercases and strips suffixes such as `-1`). Discovery is one bounded query (at most 500 values, last 24 hours) per stream and field, cached for 10 minutes; a failed discovery means "not accepted" and is not retried for a minute. `@host` also tries the host with any `NUNCIO_HOST_DOMAINS` suffix removed.
+- `stream` (default `NUNCIO_LOGS_INDEX`) and `field` (the column matched), `text_field` (the column returned as the line; default `NUNCIO_LOGS_FIELD`) must be plain identifiers.
+- `value`: for a regex route, the literal to match `field` against; default is the string that matched (host, else service). Not allowed with `@container`/`@host`.
+- `filter`: an optional extra equality filter `{"field": ..., "in": [...]}`, e.g. Windows `level`.
+
+The query is `field = '<value>'` (exact equality, escaped), newest first, with the usual line cap and window. Each route costs one bounded `_search`; at most four routes are tried per alert, and the whole log gather (discovery, routes, and the fallback text query) stays inside the gather timeout. The section header names the route that produced the lines, e.g. `Recent logs (syslog host=gw, last 15m)`. A route that does not apply to an alert issues no query.
+
+Metric: `nuncio_logs_route_total{route,outcome}` with `outcome` `hit`, `empty` or `error`.
+
 ## Redaction
 
 | Variable | Default | Description |

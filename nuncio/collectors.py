@@ -192,20 +192,33 @@ def _format_ago(age_s):
     return f"{int(age_s // 86400)}d ago"
 
 
-def collect_recent_logs(log_query, alert, window_s=900, max_lines=100, max_bytes=8000):
+def collect_recent_logs(log_query, alert, window_s=900, max_lines=100, max_bytes=8000,
+                        log_routed=None):
     """Recent log lines for the affected unit. `log_query(host, unit, window_s)`
-    -> list[str], newest-last."""
+    -> list[str], newest-last.
+
+    `log_routed(alert, host, unit, window_s)` -> (lines, label), when given
+    (a log client with subject-targeted routes configured), replaces the
+    plain query: it tries the routes, then falls back to the legacy text
+    query itself. A non-None `label` (e.g. "syslog host=gw") names the route
+    that produced the lines in the section header."""
     try:
         host = alert.get("host")
         unit = resolve_unit(alert) or alert.get("service")
-        lines = log_query(host, unit, window_s) or []
+        label = None
+        if log_routed is not None:
+            lines, label = log_routed(alert, host, unit, window_s)
+            lines = lines or []
+        else:
+            lines = log_query(host, unit, window_s) or []
         if not lines:
             return f"## Recent logs ({host}/{unit})\n(no matching log lines)"
         kept = rank_log_lines(lines, tokens=extract_error_tokens(alert),
                               service=alert.get("service"), host=host,
                               max_lines=max_lines, max_bytes=max_bytes)
         body = _cap_bytes("\n".join(kept), max_bytes)
-        return f"## Recent logs ({host}/{unit}, last {int(window_s//60)}m)\n{body}"
+        subject = label if label else f"{host}/{unit}"
+        return f"## Recent logs ({subject}, last {int(window_s//60)}m)\n{body}"
     except Exception:
         return UNAVAIL.format("recent_logs")
 

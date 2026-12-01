@@ -43,6 +43,7 @@ from nuncio.collectors import (
 from nuncio.assist import AssistClient, AssistTrack
 from nuncio.circuit import CircuitBreaker
 from nuncio.model import normalize_tier
+from nuncio.clients.logs import parse_host_aliases, parse_routes, parse_unit_list
 from nuncio.engine import Engine, _FULL_POST_GATHER_RESERVE_S
 from nuncio.gatherer import Gatherer
 from nuncio.llm import RESERVED_BODY_KEYS, LLMClient, _chat_completions_url
@@ -164,6 +165,10 @@ _SCHEMA = {
     "NUNCIO_LOGS_INDEX": ("", str),
     "NUNCIO_LOGS_FIELD": ("message", str),
     "NUNCIO_LOGS_UNIT_FIELD": ("container_name", str),
+    # Subject-targeted log evidence (all off by default; env-only).
+    "NUNCIO_LOGS_ROUTES": ("", str),          # JSON list of route objects
+    "NUNCIO_HOST_ALIASES": ("", str),         # JSON object host -> log host name
+    "NUNCIO_LOGS_EXCLUDE_UNITS": ("", str),   # comma list of units to leave out
     "NUNCIO_CONTAINERS": ("null", str),
     "NUNCIO_DOCKER_HOST": ("unix:///var/run/docker.sock", str),
     "NUNCIO_METRICS": ("null", str),
@@ -1318,6 +1323,24 @@ class Settings:
         self.public_url = str(self.NUNCIO_PUBLIC_URL or "").strip().rstrip("/")
         if self.public_url and not self.public_url.lower().startswith(("http://", "https://")):
             raise ConfigError(f"NUNCIO_PUBLIC_URL={self.NUNCIO_PUBLIC_URL!r} must be an http(s) URL")
+        # --- subject-targeted log evidence ---
+        self.logs_routes, self.host_aliases = [], {}
+        for _name, _parse, _attr in (
+                ("NUNCIO_LOGS_ROUTES", lambda d: parse_routes(d, self.NUNCIO_LOGS_INDEX or "default"),
+                 "logs_routes"),
+                ("NUNCIO_HOST_ALIASES", parse_host_aliases, "host_aliases")):
+            _raw_doc = str(getattr(self, _name) or "").strip()
+            if not _raw_doc:
+                continue
+            try:
+                _doc = json.loads(_raw_doc)
+            except ValueError:
+                raise ConfigError(f"{_name} is not valid JSON: {_raw_doc[:80]!r}")
+            try:
+                setattr(self, _attr, _parse(_doc))
+            except ValueError as e:
+                raise ConfigError(f"{_name}: {e}")
+        self.logs_exclude_units = parse_unit_list(self.NUNCIO_LOGS_EXCLUDE_UNITS)
         self.tier_channels = None
         _raw_policy = str(self.NUNCIO_TIER_CHANNELS or "").strip()
         if _raw_policy:
@@ -1655,7 +1678,7 @@ def apply_changes(app, set_map, reset_list=None):
                     candidate, rebuilt.get("delivery", app.engine.delivery), app.store, metrics=app.metrics,
                 )
             if _touches(live_changed, _GATHERER_KEYS):
-                logs_client = build_log_client(candidate)
+                logs_client = build_log_client(candidate, metrics=app.metrics)
                 container_client = build_container_client(candidate)
                 metrics_client = build_metrics_client(candidate)
                 rebuilt["gatherer"] = build_gatherer(
@@ -1962,7 +1985,7 @@ def _client_timeout(settings):
     return max(1.0, settings.NUNCIO_GATHER_TIMEOUT_S - 1.0)
 
 
-def build_log_client(settings):
+def build_log_client(settings, metrics=None):
     backend = settings.NUNCIO_LOGS
     timeout = _client_timeout(settings)
     if backend == "openobserve":
@@ -1971,6 +1994,13 @@ def build_log_client(settings):
             token=settings.NUNCIO_LOGS_TOKEN, stream=settings.NUNCIO_LOGS_INDEX,
             field=settings.NUNCIO_LOGS_FIELD, unit_field=settings.NUNCIO_LOGS_UNIT_FIELD,
             timeout=timeout,
+            # Subject-targeted routes are OpenObserve-only; Loki ignores them.
+            routes=getattr(settings, "logs_routes", None),
+            host_aliases=getattr(settings, "host_aliases", None),
+            exclude_units=getattr(settings, "logs_exclude_units", ()),
+            host_domains=getattr(settings, "host_domains", ()),
+            budget_s=timeout,
+            on_route=metrics.record_logs_route if metrics is not None else None,
         )
     if backend == "loki":
         return LokiClient(
@@ -2025,6 +2055,10 @@ def build_gatherer(settings, store, health=None,
     cont = container_client if container_client is not None else build_container_client(settings)
     mets = metrics_client if metrics_client is not None else build_metrics_client(settings)
     logs_query = health.wrap("logs", logs.query) if health else logs.query
+    # Subject-targeted routes: only a client that has routes configured gets
+    # the routed hook, so every other install runs the plain query path.
+    _routed = getattr(logs, "query_routed", None) if getattr(logs, "has_routes", False) else None
+    logs_routed = (health.wrap("logs", _routed) if health else _routed) if _routed else None
     cont_inspect = health.wrap("containers", cont.inspect) if health else cont.inspect
     mets_query = health.wrap("metrics", mets.query) if health else mets.query
     deps = settings.yaml.get("dependency_hints") if isinstance(settings.yaml, dict) else None
@@ -2083,7 +2117,7 @@ def build_gatherer(settings, store, health=None,
         store, a, now,
     )
     collectors = {
-        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a),
+        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, log_routed=logs_routed),
         "container_state": lambda a, k, now: collect_container_state(cont_inspect, a),
         "metrics": lambda a, k, now: collect_metrics(mets_query, a),
         "kernel": lambda a, k, now: collect_kernel(logs_query, a),
@@ -2106,7 +2140,8 @@ def build_gatherer(settings, store, health=None,
     # Gatherer.select(profile="full") can find them without a per-name
     # degrade to `collectors` (harmless either way, but explicit is clearer).
     full_collectors = {
-        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, max_lines=300, max_bytes=24000),
+        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, max_lines=300, max_bytes=24000,
+                                                         log_routed=logs_routed),
         "container_state": lambda a, k, now: collect_container_state(cont_inspect, a, max_log_lines=150),
         "metrics": lambda a, k, now: collect_metrics(mets_query, a, limit=80),
         "kernel": lambda a, k, now: collect_kernel(logs_query, a, max_lines=150),
@@ -2346,7 +2381,7 @@ def build_app(settings=None, clock=None):
     # the unimplemented-backend warning log line -- see build_gatherer's
     # docstring).
     collector_health = CollectorHealth()
-    logs_client = build_log_client(settings)
+    logs_client = build_log_client(settings, metrics=metrics)
     container_client = build_container_client(settings)
     metrics_client = build_metrics_client(settings)
     gatherer = build_gatherer(
