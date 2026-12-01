@@ -33,7 +33,7 @@ In **Setup → Notifications**, add a rule with the notification method
 | 4 | Apprise fallback login user (HTTP Basic auth) | *(only if your Apprise API requires a login)* |
 | 5 | Apprise fallback login password | |
 
-Parameter 1 defaults to `http://nuncio:8095` if omitted. Parameters 2 to 5 are
+Parameter 1 defaults to `http://nuncio:8095` if omitted. It may carry a query string, e.g. `http://nuncio:8095?tier=p2`: the plugin posts to `<base>/ingest/checkmk?tier=p2` (including when it redelivers spooled alerts), which sets the alert's routing tier. A base without a query behaves exactly as before. Parameters 2 to 5 are
 optional; without a fallback URL the plugin simply reports failure to CheckMK
 if Nuncio is unreachable. Append `?tag=<tag>` to the fallback URL if the Apprise
 key's configuration is tagged.
