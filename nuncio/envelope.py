@@ -15,8 +15,9 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from html import escape as _html_escape
-from urllib.parse import quote as _url_quote
+from urllib.parse import quote as _url_quote, urlsplit as _urlsplit
 
 from nuncio.model import real_host
 
@@ -141,6 +142,12 @@ class Envelope:
     brief_title: str = ""
     brief_subtitle: str = ""
     brief_text: str = ""
+    # Full-email presentation (Phase 3): subject base (no severity emoji),
+    # multipart HTML, and the plain-text twin. Empty = the email adapter falls
+    # back to headline/detail.
+    email_subject: str = ""
+    email_html: str = ""
+    email_text: str = ""
 
 
 def _truncate(s, limit):
@@ -791,3 +798,226 @@ def build_brief_text_raw(raw_text, unavailable=True):
         return "\n".join(out)[:_BRIEF_TEXT_MAX].rstrip()
     except Exception:
         return "[enrichment unavailable]" if unavailable else ""
+
+
+# --- full email presentation (Phase 3, 2026-12-02) ---
+
+_EMAIL_SEVERITY_COLOR = {
+    "critical": "#b42318", "warning": "#b54708", "info": "#175cd3",
+    "ok": "#067647", "unknown": "#475467",
+}
+_EMAIL_MAX_SUBJECT = 120
+
+
+def build_email_subject(severity, tier, headline):
+    """A mail subject: `[TIER] headline` (or `[OK]`), severity emoji stripped,
+    CR/LF-free, <=120 chars on a word boundary. Never raises."""
+    try:
+        base = " ".join(str(headline or "Nuncio alert").replace("\r", " ").replace("\n", " ").split())
+        for emoji in _SEV_LABEL.values():
+            if base.startswith(emoji):
+                base = base[len(emoji):].lstrip()
+                break
+        if tier:
+            base = f"[{str(tier).upper()}] {base}"
+        elif str(severity).lower() == "ok":
+            base = f"[OK] {base}"
+        return _truncate(base, _EMAIL_MAX_SUBJECT)
+    except Exception:
+        return "Nuncio alert"
+
+
+def _email_blocks(envelope):
+    """(issue, likely_cause, next) from the envelope's findings. The full
+    `detail` may start with the Severity/Affected header; skip those lines."""
+    try:
+        findings = _findings_text(getattr(envelope, "detail", "") or "")
+        lines = [ln.strip() for ln in findings.splitlines() if ln.strip()]
+        lines = [ln for ln in lines
+                 if not ln.lower().startswith(("severity:", "affected:"))]
+        issue = lines[0] if lines else (getattr(envelope, "summary", "") or "")
+        cause = nxt = None
+        for line in lines:
+            match = re.match(r"(?i)likely caus(?:ed by|e)\s*:?\s*(.*)$", line)
+            if match and cause is None:
+                cause = match.group(1).strip()
+            match = re.match(r"(?i)next:\s*(.*)$", line)
+            if match and nxt is None:
+                nxt = match.group(1).strip()
+        return issue, cause, nxt
+    except Exception:
+        return (getattr(envelope, "summary", "") or ""), None, None
+
+
+def _safe_http_url(value):
+    try:
+        text = str(value or "").strip()
+        parts = _urlsplit(text)
+        return text if parts.scheme in ("http", "https") and parts.netloc else ""
+    except Exception:
+        return ""
+
+
+def _evidence_text(sections_red, max_lines=8):
+    parts = []
+    for name, label in _EVIDENCE_LABELS:
+        text = (sections_red or {}).get(name)
+        if not text:
+            continue
+        lines = [ln for ln in str(text).splitlines() if ln.strip()][:max_lines]
+        if lines:
+            parts.append(f"[{label}]\n" + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def build_email_text(envelope, sections_red=None, cap_bytes=100000):
+    """Plain-text twin for the multipart email. Mirrors the HTML's facts
+    (issue/cause/next, metadata, CTA, raw, evidence) and never raises."""
+    try:
+        issue, cause, nxt = _email_blocks(envelope)
+        lines = [str(getattr(envelope, "headline", "") or ""),
+                 str(getattr(envelope, "subtitle", "") or "")].copy()
+        lines += ["", f"Issue: {issue}"]
+        if cause:
+            lines.append(f"Likely cause: {cause}")
+        if nxt:
+            lines.append(f"Next: {nxt}")
+        lines += [
+            "",
+            f"Host: {getattr(envelope, 'host', '') or '-'}",
+            f"Service: {getattr(envelope, 'service', '') or '-'}",
+            f"Source: {getattr(envelope, 'source', '') or '-'}",
+            f"State: {getattr(envelope, 'state', '') or '-'}",
+            f"Tier: {getattr(envelope, 'tier', '') or '-'}",
+        ]
+        link = _safe_http_url(getattr(envelope, "link", ""))
+        if link:
+            lines += ["", f"Open alert: {link}"]
+        raw = _raw_text(getattr(envelope, "detail", "") or "")
+        if raw:
+            lines += ["", "--- Raw alert:", raw]
+        evidence = _evidence_text(sections_red)
+        if evidence:
+            lines += ["", "--- Evidence:", evidence]
+        text = "\n".join(lines).rstrip()
+        if cap_bytes:
+            encoded = text.encode("utf-8", errors="ignore")
+            if len(encoded) > int(cap_bytes):
+                text = encoded[:int(cap_bytes)].decode("utf-8", errors="ignore")
+        return text
+    except Exception:
+        return str(getattr(envelope, "detail", "") or "")
+
+
+def build_email_html(envelope, sections_red=None, cap_bytes=100000):
+    """640px inline-CSS HTML email: header band/tier pill, issue/cause/next,
+    metadata, CTA, evidence in <details>, raw alert, footer. Every dynamic
+    value escaped; only http/https links; least-important evidence dropped to
+    honour cap_bytes. Never raises."""
+    try:
+        severity = str(getattr(envelope, "severity", "") or "unknown").lower()
+        color = _EMAIL_SEVERITY_COLOR.get(severity, _EMAIL_SEVERITY_COLOR["unknown"])
+        issue, cause, nxt = _email_blocks(envelope)
+        tier = str(getattr(envelope, "tier", "") or "")
+        state = str(getattr(envelope, "state", "") or "")
+        source = str(getattr(envelope, "source", "") or "")
+        host = str(getattr(envelope, "host", "") or "")
+        service = str(getattr(envelope, "service", "") or "")
+        subtitle = str(getattr(envelope, "subtitle", "") or "")
+        alert_id = str(getattr(envelope, "alert_id", "") or "")
+        link = _safe_http_url(getattr(envelope, "link", ""))
+        headline = str(getattr(envelope, "headline", "") or "")
+        tier_pill = (f'<span style="display:inline-block;border:1px solid rgba(255,255,255,.55);'
+                     f'border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700;'
+                     f'letter-spacing:.06em;margin-right:8px;">{_html_escape(tier.upper())}</span>'
+                     if tier else "")
+        cause_html = (f'<p style="margin:0 0 10px;"><strong>Likely cause:</strong> '
+                      f'{_html_escape(cause)}</p>' if cause else "")
+        if nxt:
+            next_items = [part.strip() for part in nxt.split(";") if part.strip()]
+            next_html = ('<p style="margin:0 0 4px;"><strong>Next:</strong></p>'
+                         '<ul style="margin:0 0 16px;padding-left:20px;">'
+                         + "".join(f"<li>{_html_escape(part)}</li>" for part in next_items)
+                         + "</ul>")
+        else:
+            next_html = ""
+        rows = [
+            ("Host", host or "-"), ("Service", service or "-"),
+            ("Source", source or "-"), ("State", state or "-"),
+            ("Tier", tier or "-"), ("Alert id", alert_id or "-"),
+        ]
+        if subtitle:
+            rows.append(("Context", subtitle))
+        metadata = "".join(
+            f'<tr><td style="padding:5px 12px 5px 0;color:#667085;font-size:12px;'
+            f'white-space:nowrap;">{_html_escape(label)}</td>'
+            f'<td style="padding:5px 0;font-size:13px;word-break:break-word;">'
+            f'{_html_escape(value)}</td></tr>' for label, value in rows)
+        cta = (f'<p style="margin:18px 0 4px;"><a href="{_html_escape(link, quote=True)}" '
+               f'style="display:inline-block;background:{color};color:#fff;text-decoration:none;'
+               f'padding:10px 18px;border-radius:8px;font-weight:700;font-size:14px;">'
+               f'Open alert</a></p>' if link else "")
+        raw = _raw_text(getattr(envelope, "detail", "") or "")
+        blocks = {}
+        for name, label in _EVIDENCE_LABELS:
+            text = (sections_red or {}).get(name)
+            if text:
+                blocks[name] = (f'<details style="margin:10px 0;border:1px solid #e4e7eb;'
+                                f'border-radius:8px;padding:8px 12px;background:#fafbfc;">'
+                                f'<summary style="cursor:pointer;font-weight:600;font-size:13px;">'
+                                f'{_html_escape(label)}</summary>'
+                                f'<pre style="white-space:pre-wrap;word-break:break-word;'
+                                f'font-size:12px;margin:8px 0 0;">{_html_escape(str(text))}</pre>'
+                                f'</details>')
+        raw_block = (f'<h3 style="font-size:14px;margin:18px 0 6px;">Raw alert</h3>'
+                     f'<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;'
+                     f'background:#f8f9fb;border:1px solid #e4e7eb;border-radius:8px;'
+                     f'padding:10px;">{_html_escape(raw)}</pre>' if raw else "")
+        footer = (f'<p style="margin:18px 0 0;color:#667085;font-size:11px;">'
+                  f'Nuncio · {_html_escape(alert_id or "-")} · '
+                  f'{datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}</p>')
+
+        def render():
+            evidence = "".join(blocks[name] for name, _label in _EVIDENCE_LABELS if name in blocks)
+            return (
+                '<!doctype html><html><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<style>@media (prefers-color-scheme: dark){'
+                'body{background:#0b0f14!important;color:#e5e7eb!important}'
+                '.card{background:#111827!important;border-color:#263244!important}'
+                'pre{background:#0b1220!important;border-color:#263244!important;color:#e5e7eb!important}'
+                'details{background:#0b1220!important;border-color:#263244!important}'
+                '}</style></head>'
+                '<body style="margin:0;padding:0;background:#f4f6f8;color:#1f2933;'
+                'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">'
+                '<div style="max-width:640px;margin:0 auto;padding:16px;">'
+                '<div class="card" style="background:#fff;border:1px solid #e4e7eb;border-radius:12px;overflow:hidden;">'
+                f'<div style="background:{color};color:#fff;padding:18px 20px;">'
+                f'<div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.92;">'
+                f'{tier_pill}{_html_escape(state or source or "alert")}</div>'
+                f'<h1 style="margin:8px 0 0;font-size:20px;line-height:1.3;">{_html_escape(headline)}</h1>'
+                f'<div style="margin-top:5px;font-size:12px;opacity:.92;">{_html_escape(subtitle)}</div>'
+                '</div><div style="padding:20px;">'
+                f'<p style="margin:0 0 10px;"><strong>Issue:</strong> {_html_escape(issue)}</p>'
+                f'{cause_html}{next_html}'
+                f'<table style="border-collapse:collapse;margin:8px 0 0;width:100%;">{metadata}</table>'
+                f'{cta}{evidence}{raw_block}{footer}'
+                '</div></div></div></body></html>'
+            )
+
+        html = render()
+        if cap_bytes:
+            cap = int(cap_bytes)
+            for name in ("past_incidents", "changes", "history", "correlated",
+                         "kernel", "container_state", "metrics", "recent_logs", "recurrence"):
+                if len(html.encode("utf-8", errors="ignore")) <= cap:
+                    break
+                if name in blocks:
+                    del blocks[name]
+                    html = render()
+            encoded = html.encode("utf-8", errors="ignore")
+            if len(encoded) > cap:
+                html = encoded[:cap].decode("utf-8", errors="ignore")
+        return html
+    except Exception:
+        return ""

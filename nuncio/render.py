@@ -10,8 +10,8 @@ from dataclasses import replace as _dc_replace
 from nuncio.envelope import (
     Envelope, _EVIDENCE_LABELS, build_brief_md_enriched, build_brief_subtitle,
     build_brief_text_enriched, build_brief_text_raw, build_brief_title,
-    build_detail_html, build_headline, build_subtitle, recurrence_text,
-    severity_to_notify_type,
+    build_detail_html, build_email_html, build_email_subject, build_email_text,
+    build_headline, build_subtitle, recurrence_text, severity_to_notify_type,
 )
 
 RAW_FALLBACK_MARKER = "[enrichment unavailable]"
@@ -61,7 +61,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
                     tier="", state="", source="", group="", link="", alert_id="",
-                    value="") -> Envelope:
+                    value="", email_max_bytes=100000) -> Envelope:
     """Build the one Envelope delivered for an alert.
 
     `enrichment_text` is the (already knowledge-garnished, if applicable)
@@ -116,4 +116,10 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                                              cap_bytes=evidence_max_bytes)
         except Exception:
             detail_html = None
-    return _dc_replace(envelope, detail_html=detail_html)
+    email_subject = build_email_subject(severity, tier, headline)
+    email_html = build_email_html(envelope, sections_red=sections_red,
+                                  cap_bytes=email_max_bytes)
+    email_text = build_email_text(envelope, sections_red=sections_red,
+                                  cap_bytes=email_max_bytes)
+    return _dc_replace(envelope, detail_html=detail_html, email_subject=email_subject,
+                       email_html=email_html, email_text=email_text)

@@ -34,7 +34,8 @@ from nuncio.circuit import CircuitBreaker
 from nuncio.deadline import Deadline, run_bounded
 from nuncio.envelope import (
     Envelope, best_display_name, build_brief_md_raw, build_brief_subtitle,
-    build_brief_text_raw, build_brief_title, build_detail_html, build_headline, build_link,
+    build_brief_text_raw, build_brief_title, build_detail_html, build_email_html,
+    build_email_subject, build_email_text, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
     severity_to_notify_type,
 )
@@ -209,6 +210,7 @@ class Engine:
                   router=None, knowledge_llm=None,
                   knowledge_trusted=False, assist_trusted=False,
                   fingerprint_window_s=172800, evidence_max_bytes=32000,
+                 email_max_bytes=100000,
                  assist=None, enrich_format="auto",
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
@@ -288,6 +290,7 @@ class Engine:
         # sections_red / nuncio.envelope.build_detail_html).
         self.fingerprint_window_s = fingerprint_window_s
         self.evidence_max_bytes = evidence_max_bytes
+        self.email_max_bytes = email_max_bytes
         # Batch C: optional out-of-band assist plane (nuncio.assist.AssistTrack).
         # None (the default) means disabled -- `process()`'s deferral logic
         # checks this directly, so a disabled assist plane behaves EXACTLY
@@ -498,6 +501,7 @@ class Engine:
                 marker=False,
                 recurrence_count=recurrence_count, window_label=window_label,
                 sections_red=sections_red, evidence_max_bytes=self.evidence_max_bytes,
+                email_max_bytes=self.email_max_bytes,
                 entity=entity,
                 **self._presentation(key, alert, compute_fingerprint(alert)),
                 header=f"Severity: {sev_word}\nAffected: {entity}",
@@ -1578,6 +1582,18 @@ class Engine:
                 brief_text=build_brief_text_raw(safe, unavailable=marker),
                 **pres,
             )
+            try:
+                envelope = _dc_replace(
+                    envelope,
+                    email_subject=build_email_subject(
+                        severity, pres.get("tier", ""), headline),
+                    email_html=build_email_html(
+                        envelope, sections_red=None, cap_bytes=self.email_max_bytes),
+                    email_text=build_email_text(
+                        envelope, sections_red=None, cap_bytes=self.email_max_bytes),
+                )
+            except Exception:
+                pass
         except Exception:
             envelope = None
         if envelope is None:

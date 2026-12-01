@@ -185,11 +185,16 @@ class Dispatch:
                 sent = False
                 try:
                     title, body = self._render(envelope, verbosity, adapter)
+                    html = envelope.detail_html
+                    if name == "email":
+                        title = getattr(envelope, "email_subject", "") or title
+                        body = getattr(envelope, "email_text", "") or body
+                        html = getattr(envelope, "email_html", "") or html
                     sent = bool(adapter.send(
                         title, body, envelope.severity,
                         headline=envelope.headline, summary=envelope.summary,
                         host=envelope.host, service=envelope.service,
-                        html=envelope.detail_html,
+                        html=html,
                         tier=envelope.tier, state=envelope.state, source=envelope.source,
                         group=envelope.group, link=envelope.link,
                         alert_id=envelope.alert_id,
