@@ -4,6 +4,7 @@ type/format/tag/template options with its never-lose tag fallback."""
 import io
 import socket
 import urllib.error
+from dataclasses import replace
 
 import pytest
 
@@ -48,6 +49,34 @@ def test_markdown_adapter_with_empty_brief_md_keeps_plain_brief():
     md = Rec("apprise", markdown=True)
     Dispatch([("apprise", md, BRIEF)]).send(env(brief_md=""))
     assert md.calls[0]["body"] == "short summary"
+
+
+def test_plain_brief_uses_brief_title_text_and_subtitle():
+    plain = Rec("apprise")
+    e = replace(
+        env(), brief_title="🟡 web-1 — db 106.7°C",
+        brief_subtitle="2nd in 48h",
+        brief_text="Likely: cooling under load.\nNext: check fan RPM.")
+    Dispatch([("apprise", plain, BRIEF)]).send(e)
+    call = plain.calls[0]
+    assert call["title"] == "🟡 web-1 — db 106.7°C"
+    assert call["body"] == "Likely: cooling under load.\nNext: check fan RPM."
+    assert call["subtitle"] == "2nd in 48h"
+
+
+def test_markdown_adapter_keeps_brief_md_but_uses_brief_title():
+    md = Rec("apprise", markdown=True)
+    e = replace(env(), brief_title="T", brief_text="plain")
+    Dispatch([("apprise", md, BRIEF)]).send(e)
+    assert md.calls[0]["title"] == "T"
+    assert md.calls[0]["body"] == "**Issue:** x"
+
+
+def test_empty_brief_text_falls_back_to_the_summary():
+    plain = Rec("apprise")
+    e = replace(env(), brief_title="T", brief_text="")
+    Dispatch([("apprise", plain, BRIEF)]).send(e)
+    assert plain.calls[0]["body"] == "short summary"
 
 
 def test_full_verbosity_ignores_brief_md():

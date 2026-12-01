@@ -1,0 +1,131 @@
+"""Plain-text brief for Bark/Apprise text mode (2026-12-02).
+
+The Bark banner is plain text; this module is the operator-approved shape:
+short title, recurrence-only subtitle, Likely/Next body, no Markdown and no
+URL in the body (the tap target rides Bark's `url`/Apprise `click`).
+"""
+from nuncio.envelope import (
+    build_brief_subtitle,
+    build_brief_text_enriched,
+    build_brief_text_raw,
+    build_brief_title,
+    format_metric,
+    group_for,
+    short_service,
+    split_entity,
+)
+from nuncio.render import build_envelope
+
+ENRICH = (
+    "GPU hot spot 106.7C; second firing in 48h, resolved 21m ago.\n\n"
+    "Likely caused by inadequate cooling under load, thermally cycling "
+    "(110.7C peak 31m prior, resolved then refired).\n"
+    "Next: check GPU fan/pump RPM"
+)
+RAW = "GPU hot spot 106.7C\nsecond line\nthird line"
+
+
+def test_title_is_short_entity_plus_metric():
+    title = build_brief_title(
+        "warning", "", "kiritpc GPU hot spot temperature high",
+        value="106.7C", summary="GPU hot spot 106.7C")
+    assert title == "🟡 kiritpc — GPU hot spot 106.7°C"
+    assert len(title) <= 60
+
+
+def test_recovery_title_has_no_metric():
+    assert build_brief_title(
+        "ok", "", "kiritpc GPU hot spot temperature high",
+        value="106.7C") == "✅ kiritpc — GPU hot spot"
+
+
+def test_title_uses_host_when_present_and_strips_echo():
+    assert build_brief_title(
+        "warning", "svr", "svr Disk usage", value="92%") \
+        == "🟡 svr — Disk usage 92%"
+
+
+def test_split_entity_recovers_a_host_only_when_it_looks_like_one():
+    assert split_entity("", "kiritpc GPU hot spot temperature high") \
+        == ("kiritpc", "GPU hot spot temperature high")
+    assert split_entity("", "Nuncio enrichment DOWN") \
+        == ("", "Nuncio enrichment DOWN")
+    assert split_entity("svr", "svr Disk usage") == ("svr", "Disk usage")
+    assert split_entity("", "disk usage") == ("", "disk usage")
+
+
+def test_short_service_drops_trailing_qualifiers():
+    assert short_service("GPU hot spot temperature high") == "GPU hot spot"
+    assert short_service("Check_MK Discovery") == "Check_MK Discovery"
+    assert short_service("Nuncio enrichment DOWN") == "Nuncio enrichment DOWN"
+
+
+def test_format_metric_prefers_value_equals_and_normalises_units():
+    assert format_metric("106.7C") == "106.7°C"
+    assert format_metric("[ var='A' ... value=95.3 ]") == "95.3"
+    assert format_metric("92%") == "92%"
+    assert format_metric("") == ""
+
+
+def test_subtitle_is_recurrence_only():
+    assert build_brief_subtitle("2nd in 48h") == "2nd in 48h"
+    assert build_brief_subtitle("") == ""
+
+
+def test_firing_body_is_likely_and_next_only():
+    body = build_brief_text_enriched(ENRICH, severity="warning")
+    assert body == (
+        "Likely: inadequate cooling under load.\n"
+        "Next: check GPU fan/pump RPM."
+    )
+    assert "**" not in body
+    assert "](" not in body
+    assert "http" not in body
+    assert "Issue:" not in body
+    assert "2nd in 48h" not in body
+    assert len(body) <= 240
+
+
+def test_body_accepts_likely_cause_colon_wording():
+    body = build_brief_text_enriched(
+        "GPU hot spot 106.7C.\nLikely cause: inadequate cooling under load.\n"
+        "Next: check GPU fan/pump RPM", severity="warning")
+    assert body == (
+        "Likely: inadequate cooling under load.\n"
+        "Next: check GPU fan/pump RPM.")
+
+
+def test_recovery_body_is_a_single_resolved_line():
+    body = build_brief_text_enriched(
+        "GPU hot spot resolved at 01:20 after recurring since 00:54.", severity="ok")
+    assert body == "Resolved at 01:20."
+
+
+def test_body_falls_back_to_the_issue_when_no_action_lines_exist():
+    body = build_brief_text_enriched(
+        "GPU hot spot 106.7C; second firing in 48h.", severity="warning")
+    assert body == "GPU hot spot 106.7C."
+
+
+def test_raw_body_starts_with_the_plain_marker_and_two_lines():
+    body = build_brief_text_raw(RAW)
+    assert body.splitlines()[0] == "[enrichment unavailable]"
+    assert body.splitlines()[1:] == ["GPU hot spot 106.7C", "second line"]
+
+
+def test_group_for_uses_the_host_recovered_from_the_service():
+    assert group_for({
+        "host": None,
+        "service": "kiritpc GPU hot spot temperature high",
+    }) == "kiritpc"
+
+
+def test_build_envelope_populates_all_three_brief_fields():
+    env = build_envelope(
+        ENRICH, RAW, severity="warning", host="", service=(
+            "kiritpc GPU hot spot temperature high"),
+        value="106.7C", entity="kiritpc GPU hot spot temperature high")
+    assert env.brief_title == "🟡 kiritpc — GPU hot spot 106.7°C"
+    assert env.brief_subtitle == ""
+    assert env.brief_text.startswith("Likely: inadequate cooling under load.")
+    assert "http" not in env.brief_text

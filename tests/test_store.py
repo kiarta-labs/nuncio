@@ -55,6 +55,53 @@ def test_persist_duplicate_key_returns_false_and_preserves_original(store):
     assert store.get_status("k1") == "received"
 
 
+# --- public short-link code (2026-12-02) ---
+
+def test_persist_generates_a_six_char_public_code(store):
+    assert store.persist("k1", "p") is True
+    code = store.get_short_code("k1")
+    assert code is not None and len(code) == 6
+    assert code[0] in "23456789"
+    assert all(c in "0123456789ABCDEFGHJKMNPQRSTVWXYZ" for c in code)
+    assert store.key_for_short_code(code) == "k1"
+
+
+def test_short_code_is_unique_across_rows(store):
+    for i in range(20):
+        assert store.persist(f"k{i}", "p") is True
+    codes = [store.get_short_code(f"k{i}") for i in range(20)]
+    assert len(set(codes)) == 20
+    assert all(code is not None for code in codes)
+
+
+def test_old_rows_without_a_short_code_return_none(store):
+    store.persist("k1", "p")
+    store._conn.execute("UPDATE alerts SET short_code = NULL WHERE key = ?", ("k1",))
+    store._conn.commit()
+    assert store.get_short_code("k1") is None
+    assert store.key_for_short_code("234567") is None
+
+
+def test_short_code_collision_retries_without_losing_the_alert(store, monkeypatch):
+    store.persist("first", "p")
+    store._conn.execute(
+        "UPDATE alerts SET short_code = '7K3M9Q' WHERE key = ?", ("first",))
+    store._conn.commit()
+    codes = iter(["7K3M9Q", "8N4P2R"])
+    monkeypatch.setattr(store, "_new_short_code", lambda: next(codes))
+    assert store.persist("second", "p") is True
+    assert store.get_short_code("second") == "8N4P2R"
+    assert store.key_for_short_code("7K3M9Q") == "first"
+
+
+def test_persist_without_a_code_still_stores_the_alert(store, monkeypatch):
+    # Exhausted code generation is a presentation failure only; the alert
+    # must still persist and fall back to the long /alert URL.
+    monkeypatch.setattr(store, "_new_short_code", lambda: None)
+    assert store.persist("k1", "p") is True
+    assert store.get_short_code("k1") is None
+
+
 def test_mark_delivered_enriched_updates_status(store):
     store.persist("k1", "p")
     store.mark_delivered("k1", "enriched")

@@ -12,6 +12,7 @@ session must never WRITE to, or run `wal_checkpoint`/`vacuum` against,
 `alerts.db` while nuncio is running; a read-only external session (e.g.
 `sqlite3.connect(path, uri=True)` with `mode=ro`) is safe at any time.
 """
+import secrets
 import sqlite3
 import threading
 import time
@@ -19,6 +20,12 @@ import time
 from nuncio.model import CANARY_PREFIX
 
 _STATUS_RECEIVED = "received"
+
+# Short-link code contract, shared with nuncio.server's route parser.
+# 6 chars; first 2-9; rest Crockford base32 (no I/L/O/U). 8 * 32^5 = 268M.
+SHORT_CODE_FIRST = "23456789"
+SHORT_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+SHORT_CODE_LEN = 6
 
 
 class Store:
@@ -55,6 +62,8 @@ class Store:
                                     # ParsedAlert.identity (see App._cooldown_key)
         "tier": "TEXT",             # operator-defined routing tier -- persist-time
                                     # metadata; NULL when the sender supplied none
+        "short_code": "TEXT",       # 6-char public link code -- persist-time; NULL
+                                    # for pre-0.8.3 rows (long /alert/<key> fallback)
     }
     # record_stats() may only ever touch the ones NOT already set at
     # persist() time (source/category/severity/fingerprint/host/service/
@@ -63,7 +72,7 @@ class Store:
     _RECORD_STATS_FIELDS = tuple(
         c for c in _STATS_COLUMNS
         if c not in ("source", "category", "severity", "fingerprint", "host", "service",
-                     "cooldown_key", "tier")
+                     "cooldown_key", "tier", "short_code")
     )
 
     def __init__(self, path, clock=time.time):
@@ -114,6 +123,11 @@ class Store:
         # index for the repeat cooldown's clock lookup (cooldown_last) -- also
         # after the migration loop, for the same reason as idx_alerts_fp.
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_cooldown ON alerts(cooldown_key)")
+        # Public short-link code: unique when present, NULL allowed for rows
+        # persisted before the column existed (they keep the long /alert URL).
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_short "
+            "ON alerts(short_code) WHERE short_code IS NOT NULL")
         # C6: feedback/oversight table -- operator split/merge/confirm-root
         # actions recorded for auditing and for bounded rank corrections (see
         # record_feedback / feedback_corrections). Ingest-independent.
@@ -191,6 +205,32 @@ class Store:
             row = self._conn.execute(
                 "SELECT created_at FROM alerts WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None
+
+    def get_short_code(self, key):
+        """The public 6-char link code for `key`, or None (pre-0.8.3 row)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT short_code FROM alerts WHERE key = ?", (key,)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def key_for_short_code(self, code):
+        """The alert key for a public short code, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT key FROM alerts WHERE short_code = ?", (code,)).fetchone()
+        return row[0] if row else None
+
+    def _new_short_code(self):
+        """A unique 6-char code, or None after bounded retries. Called under
+        self._lock; the unique index is the backstop."""
+        for _ in range(8):
+            code = secrets.choice(SHORT_CODE_FIRST) + "".join(
+                secrets.choice(SHORT_CODE_ALPHABET) for _ in range(SHORT_CODE_LEN - 1))
+            row = self._conn.execute(
+                "SELECT 1 FROM alerts WHERE short_code = ?", (code,)).fetchone()
+            if not row:
+                return code
+        return None
 
     def record_stats(self, key, **fields):
         """Best-effort partial update of the dashboard columns for one
@@ -298,14 +338,36 @@ class Store:
         by-source/by-category/by-severity/by-subject breakdowns (and is
         findable by `fingerprint_stats` / `cooldown_last`). All optional,
         default None: `cooldown_key` is NULL for every source that declares
-        no ParsedAlert.identity.
+        no ParsedAlert.identity. A 6-char `short_code` is generated here for
+        the public link; NULL is allowed if every attempt collides.
         """
         with self._lock:
+            for _ in range(6):
+                short_code = self._new_short_code()
+                try:
+                    cur = self._conn.execute(
+                        "INSERT INTO alerts "
+                        "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
+                        " fingerprint, host, service, cooldown_key, tier, short_code) "
+                        "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(key) DO NOTHING",
+                        (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category,
+                         severity, fingerprint, host, service, cooldown_key, tier, short_code),
+                    )
+                    self._conn.commit()
+                    return cur.rowcount == 1
+                except sqlite3.IntegrityError:
+                    # A short_code unique collision (the key conflict is
+                    # handled by ON CONFLICT(key)); retry with a new code.
+                    self._conn.rollback()
+                    continue
+            # Last resort: persist without a code rather than lose the alert.
             cur = self._conn.execute(
-                "INSERT OR IGNORE INTO alerts "
+                "INSERT INTO alerts "
                 "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
-                " fingerprint, host, service, cooldown_key, tier) "
-                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " fingerprint, host, service, cooldown_key, tier, short_code) "
+                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+                "ON CONFLICT(key) DO NOTHING",
                 (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category, severity,
                  fingerprint, host, service, cooldown_key, tier),
             )

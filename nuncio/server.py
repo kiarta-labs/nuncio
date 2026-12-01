@@ -60,6 +60,7 @@ from nuncio.canary import Canary
 from nuncio.model import categorize, normalize_tier, real_host
 from nuncio.redactor import redact
 from nuncio.semantic import distribution as _semantic_distribution
+from nuncio.store import SHORT_CODE_ALPHABET, SHORT_CODE_FIRST, SHORT_CODE_LEN
 from nuncio.web import dashboard
 from nuncio.web import settings as settings_ui
 
@@ -1166,6 +1167,15 @@ def _render_collector_empty_streaks(app):
     return ("\n".join(lines) + "\n") if lines else ""
 
 
+def _short_code_from_path(path):
+    """The 6-char public code in `/<code>`, or None. First char 2-9 keeps the
+    namespace disjoint from every fixed route (none starts with a digit)."""
+    if len(path) != SHORT_CODE_LEN + 1 or path[0] != "/" or path[1] not in SHORT_CODE_FIRST:
+        return None
+    code = path[1:].upper()
+    return code if all(c in SHORT_CODE_ALPHABET for c in code) else None
+
+
 def _handler_factory(app):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body=b"", ctype="text/plain"):
@@ -1232,6 +1242,15 @@ def _handler_factory(app):
             elif path.startswith("/providers/") and path.endswith("/test"):
                 self._do_provider_test(app, path[len("/providers/"):-len("/test")])
             else:
+                # Public short link: /<6-char code>. The first-digit rule keeps
+                # this disjoint from every fixed route above.
+                code = _short_code_from_path(path)
+                key = app.store.key_for_short_code(code) if code else None
+                if key:
+                    html = dashboard.render_alert_detail_html(app, key)
+                    if html is not None:
+                        self._send(200, html, ctype="text/html; charset=utf-8")
+                        return
                 self._send(404, b"not found")
 
         def do_POST(self):

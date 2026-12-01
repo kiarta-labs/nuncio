@@ -149,12 +149,14 @@ class Dispatch:
 
     def _render(self, envelope, verbosity, adapter=None):
         if verbosity == BRIEF:
-            title = envelope.headline
+            title = getattr(envelope, "brief_title", "") or envelope.headline
             # A markdown-capable channel gets the structured markdown brief
-            # (when one was built); every other brief channel keeps the
-            # terse capped summary below.
+            # (when one was built); every other brief channel gets the
+            # link-free plain-text brief, then the terse capped summary.
             if getattr(adapter, "supports_markdown", False) and getattr(envelope, "brief_md", ""):
                 return title, envelope.brief_md
+            if getattr(envelope, "brief_text", ""):
+                return title, envelope.brief_text
             summary = envelope.summary or ""
             if envelope.marker:
                 marker_line, _, rest = envelope.detail.partition("\n")
@@ -190,7 +192,8 @@ class Dispatch:
                         html=envelope.detail_html,
                         tier=envelope.tier, state=envelope.state, source=envelope.source,
                         group=envelope.group, link=envelope.link,
-                        alert_id=envelope.alert_id, subtitle=envelope.subtitle,
+                        alert_id=envelope.alert_id,
+                        subtitle=envelope.brief_subtitle or envelope.subtitle,
                     ))
                 except Exception:
                     sent = False

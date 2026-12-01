@@ -135,6 +135,12 @@ class Envelope:
     alert_id: str = ""
     subtitle: str = ""
     brief_md: str = ""
+    # Plain-text brief for Bark/Apprise text mode: short title, recurrence-only
+    # subtitle, and a link-free body (the tap target rides the Apprise click
+    # template). Empty = the channel falls back to headline/summary.
+    brief_title: str = ""
+    brief_subtitle: str = ""
+    brief_text: str = ""
 
 
 def _truncate(s, limit):
@@ -331,6 +337,10 @@ _ALERT_ID_MAX = 64
 _SUBTITLE_MAX = 80
 _BRIEF_MD_MAX = 600
 _BRIEF_MD_RAW_LINES = 3
+_BRIEF_TITLE_MAX = 60
+_BRIEF_TEXT_MAX = 240
+_BRIEF_SERVICE_MAX = 24
+_METRIC_MAX = 8
 
 
 def make_alert_id(key, fingerprint=None) -> str:
@@ -346,12 +356,15 @@ def make_alert_id(key, fingerprint=None) -> str:
         return ""
 
 
-def build_link(public_url, key) -> str:
-    """`<public_url>/alert/<quoted key>`, or "" when no public URL is set."""
+def build_link(public_url, key, short_code="") -> str:
+    """`<public_url>/<short_code>` when a code is known, else
+    `<public_url>/alert/<quoted key>`; "" when no public URL is set."""
     try:
         base = str(public_url or "").strip().rstrip("/")
         if not base or not key:
             return ""
+        if short_code:
+            return f"{base}/{_url_quote(str(short_code), safe='')}"
         return f"{base}/alert/{_url_quote(str(key), safe='')}"
     except Exception:
         return ""
@@ -382,10 +395,12 @@ def build_subtitle(tier, state, source, recurrence="") -> str:
 
 
 def group_for(alert) -> str:
-    """Grouping label: the real host, else the category, else the source."""
+    """Grouping label: the host recovered from host/service, else the real
+    host, category or source."""
     try:
         d = alert if isinstance(alert, dict) else {}
-        for v in (real_host(d.get("host")), d.get("category"), d.get("source")):
+        h, _service = split_entity(d.get("host"), d.get("service"))
+        for v in (h, real_host(d.get("host")), d.get("category"), d.get("source")):
             if v and str(v).strip():
                 return str(v).strip()
     except Exception:
@@ -584,3 +599,195 @@ def summarize_raw(raw_text, entity="", host=None, service=None) -> str:
         return lines[0] if lines else ""
     except Exception:
         return str(raw_text or "")
+
+
+# --- plain-text brief (Bark/Apprise text mode, 2026-12-02) ---
+
+_NON_HOST_WORDS = frozenset({
+    "critical", "warning", "info", "ok", "unknown", "alert", "firing",
+    "resolved", "problem", "recovery", "recovered",
+})
+_SERVICE_TAIL_WORDS = frozenset({
+    "temperature", "high", "low", "usage", "utilization", "utilisation",
+    "sensor", "alert", "status", "warning", "critical",
+})
+_METRIC_RE = re.compile(r"([-+]?\d+(?:\.\d+)?)\s*(%|°?[CF])?", re.I)
+
+
+def split_entity(host, service):
+    """(host, service) with `host` recovered when a source embeds it in the
+    service string (Grafana alerts without an `instance` label). Never raises."""
+    try:
+        h = real_host(host)
+        svc = " ".join(str(service or "").split())
+        if h:
+            if svc.lower().startswith(h.lower() + " "):
+                svc = svc[len(h):].strip()
+            return h, svc
+        m = re.match(r"^([a-z0-9][a-z0-9._-]*)\s+(.+)$", svc)
+        if m:
+            first, rest = m.group(1), m.group(2).strip()
+            # Require a multi-word remainder: "disk usage" stays a service,
+            # while "kiritpc GPU hot spot ..." recovers the host.
+            if first.lower() not in _NON_HOST_WORDS and len(rest.split()) >= 2:
+                return first, rest
+        return "", svc
+    except Exception:
+        return "", str(service or "")
+
+
+def short_service(service):
+    """A title-sized service: drop trailing qualifiers and cap at a word
+    boundary. Never raises."""
+    try:
+        words = " ".join(str(service or "").split()).split()
+        while len(words) > 2 and words[-1].lower().strip(".,:;") in _SERVICE_TAIL_WORDS:
+            words.pop()
+        text = " ".join(words)
+        if len(text) <= _BRIEF_SERVICE_MAX:
+            return text
+        cut = text.rfind(" ", 0, _BRIEF_SERVICE_MAX)
+        text = text[:cut if cut > 0 else _BRIEF_SERVICE_MAX].rstrip(" ,;:-")
+        return text + "…"
+    except Exception:
+        return str(service or "")[:_BRIEF_SERVICE_MAX]
+
+
+def format_metric(value):
+    """A short title metric from a Grafana `valueString`/value. Prefers the
+    last `value=` occurrence in bracketed strings; normalises C/F to °C/°F.
+    Empty when no number is present. Never raises."""
+    try:
+        text = str(value or "")
+        matches = list(_METRIC_RE.finditer(text))
+        if not matches:
+            return ""
+        match = matches[-1] if "value=" in text else matches[0]
+        number, unit = match.group(1), (match.group(2) or "").upper()
+        if unit in ("C", "°C"):
+            unit = "°C"
+        elif unit in ("F", "°F"):
+            unit = "°F"
+        elif unit != "%":
+            unit = ""
+        return f"{number}{unit}"[:_METRIC_MAX]
+    except Exception:
+        return ""
+
+
+def build_brief_title(severity, host, service, value="", entity="", summary=""):
+    """The one-line Bark title: emoji + host + short service + metric. No
+    recurrence/state/source/tier. Never raises."""
+    try:
+        sev = _SEV_LABEL.get(severity, _SEV_LABEL["unknown"])
+        h, svc = split_entity(host, service)
+        svc = short_service(svc)
+        if not svc:
+            ent = str(entity or "").strip()
+            if ent and ent != "alert":
+                eh, es = split_entity("", ent)
+                h = h or eh
+                svc = short_service(es or ent)
+            if not svc:
+                svc = _first_clause(str(summary or "")) or "alert"
+        metric = "" if str(severity).lower() == "ok" else format_metric(value)
+        title = f"{sev} {h} — {svc}" if h else f"{sev} {svc}"
+        if metric:
+            title += f" {metric}"
+        return _truncate(title, _BRIEF_TITLE_MAX)
+    except Exception:
+        return f"{_SEV_LABEL['unknown']} alert"
+
+
+def build_brief_subtitle(recurrence=""):
+    """Bark subtitle: recurrence only (`2nd in 48h`), never tier/state/source."""
+    try:
+        return str(recurrence or "").strip()[:_SUBTITLE_MAX]
+    except Exception:
+        return ""
+
+
+def _clean_brief_line(text):
+    try:
+        text = str(text or "")
+        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = re.sub(r"[*_`#]+", "", text)
+        return " ".join(text.split()).strip()
+    except Exception:
+        return ""
+
+
+def _brief_clause(text, limit=80):
+    try:
+        text = _clean_brief_line(text)
+        cuts = [text.find(sep) for sep in (";", "(", ",", " — ", " – ")]
+        cuts = [idx for idx in cuts if idx > 0]
+        if cuts:
+            text = text[:min(cuts)]
+        text = text.strip(" .;:,-")
+        if len(text) > limit:
+            cut = text.rfind(" ", 0, limit)
+            text = text[:cut if cut > 0 else limit].rstrip() + "…"
+        return text
+    except Exception:
+        return ""
+
+
+def build_brief_text_enriched(enrichment_text, severity="unknown"):
+    """Link-free, Markdown-free body: Likely/Next for a problem, a single
+    Resolved line for a recovery, and the issue line only when neither action
+    line exists. Never raises."""
+    try:
+        text = str(enrichment_text or "")
+        if str(severity).lower() == "ok":
+            match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
+            return f"Resolved at {match.group(1)}." if match else "Resolved."
+        issue, cause, nxt = "", None, None
+        for raw in text.splitlines():
+            line = _clean_brief_line(raw)
+            if not line:
+                continue
+            if not issue:
+                issue = line
+            match = re.match(r"(?i)likely caus(?:ed by|e)\s*:?\s*(.*)$", line)
+            if match and cause is None:
+                cause = match.group(1)
+                continue
+            match = re.match(r"(?i)next:\s*(.*)$", line)
+            if match and nxt is None:
+                nxt = match.group(1)
+        out = []
+        if cause:
+            clause = _brief_clause(cause)
+            if clause:
+                out.append(f"Likely: {clause}.")
+        if nxt:
+            clause = _brief_clause(nxt)
+            if clause:
+                out.append(f"Next: {clause}.")
+        if not out and issue:
+            clause = _brief_clause(issue, _BRIEF_TEXT_MAX - 1)
+            if clause:
+                out.append(clause + ("." if not clause.endswith((".", "!", "?")) else ""))
+        return "\n".join(out)[:_BRIEF_TEXT_MAX].rstrip()
+    except Exception:
+        return ""
+
+
+def build_brief_text_raw(raw_text, unavailable=True):
+    """Link-free raw fallback: the marker plus up to two de-duplicated lines."""
+    try:
+        lines, seen = [], set()
+        for raw in str(raw_text or "").splitlines():
+            line = _clean_brief_line(raw)
+            key = line.lower()
+            if not line or key in seen:
+                continue
+            seen.add(key)
+            lines.append(line)
+            if len(lines) >= 2:
+                break
+        out = (["[enrichment unavailable]"] if unavailable else []) + lines
+        return "\n".join(out)[:_BRIEF_TEXT_MAX].rstrip()
+    except Exception:
+        return "[enrichment unavailable]" if unavailable else ""
