@@ -1587,7 +1587,7 @@ class Engine:
                 envelope = _dc_replace(
                     envelope,
                     email_subject=build_email_subject(
-                        severity, pres.get("tier", ""), headline),
+                        severity, pres.get("display_tier") or pres.get("tier", ""), headline),
                     email_html=build_email_html(
                         envelope, sections_red=None, cap_bytes=self.email_max_bytes),
                     email_text=build_email_text(
