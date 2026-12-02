@@ -153,7 +153,12 @@ class Pushover(DeliveryAdapter):
 
     def _forget(self, tag):
         with self._lock:
-            return self._receipts.pop(tag, None)
+            entry = self._receipts.pop(tag, None)
+            if entry is not None:
+                # Persist the removal: send()/maintain() would otherwise leave
+                # the old receipt in the JSON file and reload it on restart.
+                self._save()
+            return entry
 
     def _peek(self, tag):
         with self._lock:

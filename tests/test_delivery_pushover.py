@@ -175,6 +175,16 @@ def test_state_path_persists_receipts_across_instances(tmp_path):
     assert list(b._receipts.values())[0]["receipt"] == "rcpt-9"
 
 
+def test_resolve_removes_the_receipt_from_the_state_file(tmp_path):
+    path = str(tmp_path / "pushover-receipts.json")
+    t = Fake([ok("rcpt-1"), (200, '{"status":1}'), ok()])
+    a = adapter(t, state_path=path)
+    assert a.send("DOWN", "b", "critical", **KW) is True
+    resolved = dict(KW, state="resolved")
+    assert a.send("recovered", "b", "ok", **resolved) is True
+    assert json.load(open(path)) == {}
+
+
 def test_failed_cancel_is_retried_by_maintain():
     t = Fake([ok("r1"), (500, "boom"), ok(),
               (200, '{"status":1}')])
