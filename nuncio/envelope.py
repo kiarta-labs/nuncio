@@ -129,6 +129,9 @@ class Envelope:
     # markdown brief for channels that render markdown. Defaults keep every
     # existing construction working.
     tier: str = ""
+    # Presentation-only tier: `ok` for a recovery (the Apprise tag and the
+    # `[OK]` subject), while `tier` above remains the source routing tier.
+    display_tier: str = ""
     state: str = ""
     source: str = ""
     group: str = ""
@@ -875,9 +878,10 @@ def build_email_text(envelope, sections_red=None, cap_bytes=100000):
     (issue/cause/next, metadata, CTA, raw, evidence) and never raises."""
     try:
         issue, cause, nxt = _email_blocks(envelope)
-        lines = [str(getattr(envelope, "headline", "") or ""),
-                 str(getattr(envelope, "subtitle", "") or "")].copy()
-        lines += ["", f"Issue: {issue}"]
+        tier = str(getattr(envelope, "display_tier", "") or getattr(envelope, "tier", "") or "")
+        # The subject already carries the headline; start the body with the
+        # issue so Mail's notification preview is not a duplicate of the subject.
+        lines = [f"Issue: {issue}"]
         if cause:
             lines.append(f"Likely cause: {cause}")
         if nxt:
@@ -888,7 +892,7 @@ def build_email_text(envelope, sections_red=None, cap_bytes=100000):
             f"Service: {getattr(envelope, 'service', '') or '-'}",
             f"Source: {getattr(envelope, 'source', '') or '-'}",
             f"State: {getattr(envelope, 'state', '') or '-'}",
-            f"Tier: {getattr(envelope, 'tier', '') or '-'}",
+            f"Tier: {tier or '-'}",
         ]
         link = _safe_http_url(getattr(envelope, "link", ""))
         if link:
@@ -918,7 +922,7 @@ def build_email_html(envelope, sections_red=None, cap_bytes=100000):
         severity = str(getattr(envelope, "severity", "") or "unknown").lower()
         color = _EMAIL_SEVERITY_COLOR.get(severity, _EMAIL_SEVERITY_COLOR["unknown"])
         issue, cause, nxt = _email_blocks(envelope)
-        tier = str(getattr(envelope, "tier", "") or "")
+        tier = str(getattr(envelope, "display_tier", "") or getattr(envelope, "tier", "") or "")
         state = str(getattr(envelope, "state", "") or "")
         source = str(getattr(envelope, "source", "") or "")
         host = str(getattr(envelope, "host", "") or "")
@@ -979,6 +983,8 @@ def build_email_html(envelope, sections_red=None, cap_bytes=100000):
 
         def render():
             evidence = "".join(blocks[name] for name, _label in _EVIDENCE_LABELS if name in blocks)
+            preheader = (f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
+                         f'Issue: {_html_escape(issue)}</div>' if issue else "")
             return (
                 '<!doctype html><html><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -990,7 +996,8 @@ def build_email_html(envelope, sections_red=None, cap_bytes=100000):
                 '}</style></head>'
                 '<body style="margin:0;padding:0;background:#f4f6f8;color:#1f2933;'
                 'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">'
-                '<div style="max-width:640px;margin:0 auto;padding:16px;">'
+                + preheader
+                + '<div style="max-width:640px;margin:0 auto;padding:16px;">'
                 '<div class="card" style="background:#fff;border:1px solid #e4e7eb;border-radius:12px;overflow:hidden;">'
                 f'<div style="background:{color};color:#fff;padding:18px 20px;">'
                 f'<h1 style="margin:0;font-size:20px;line-height:1.3;">{_html_escape(headline)}</h1>'

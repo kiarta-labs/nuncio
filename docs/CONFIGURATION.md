@@ -160,12 +160,12 @@ A *routing tier* is an operator-defined label (for example `p0`, `p1`, `digest`)
 
 A digest or fan-out summary carries the tier of the first alert it folds.
 
-Where a tier comes from, highest priority first: the alert payload (generic: `tier`; Grafana and Alertmanager: the per-alert `tier` label; OpenObserve: a top-level `tier` field in the destination template), then the `?tier=<tier>` query parameter on the ingest URL (the only source for CheckMK), then `NUNCIO_TIER_DEFAULT`. A recovery (normalized severity `ok`) takes `NUNCIO_TIER_RECOVERY` instead when that is set. A tier must match `^[a-z0-9][a-z0-9_-]{0,15}$` after lowercasing; an invalid one is treated as missing and counted in `nuncio_tier_invalid_total`. The tier is stored with the alert and shown on the dashboard.
+Where a tier comes from, highest priority first: the alert payload (generic: `tier`; Grafana and Alertmanager: the per-alert `tier` label; OpenObserve: a top-level `tier` field in the destination template), then the `?tier=<tier>` query parameter on the ingest URL (the only source for CheckMK), then `NUNCIO_TIER_DEFAULT`. A recovery (normalized severity `ok`) keeps that source tier for `NUNCIO_TIER_CHANNELS` routing (so a p0 recovery still reaches email and Pushover and cancels its receipt); `NUNCIO_TIER_RECOVERY` is recorded as the presentation tier (`display_tier`) for the Apprise tag and the email `[OK]` subject. A tier must match `^[a-z0-9][a-z0-9_-]{0,15}$` after lowercasing; an invalid one is treated as missing and counted in `nuncio_tier_invalid_total`. The tier is stored with the alert and shown on the dashboard.
 
 | Variable | Default | Description |
 |---|---|---|
 | `NUNCIO_TIER_DEFAULT` | `""` | Tier given to alerts that arrive without one. |
-| `NUNCIO_TIER_RECOVERY` | `""` | Tier forced onto recoveries (severity `ok`), whatever tier they carried. |
+| `NUNCIO_TIER_RECOVERY` | `""` | Presentation tier for recoveries (severity `ok`): the Apprise tag and the email `[OK]` subject. The source tier still selects `NUNCIO_TIER_CHANNELS`, so a p0 recovery reaches email + Pushover and cancels its receipt. |
 | `NUNCIO_TIER_CHANNELS` | `""` | JSON object `{"<tier>": ["<channel>", ...]}` choosing which `NUNCIO_DELIVERY` channels receive each tier. The key `"*"` is the default for empty or unknown tiers. Unset = every channel. A channel not listed in `NUNCIO_DELIVERY` is ignored with a startup warning. A tier whose list leaves no configured channel falls back to every channel (never lose an alert) and is counted in `nuncio_tier_policy_empty_total`. |
 | `NUNCIO_PUBLIC_URL` | `""` | Base URL of this service, e.g. `https://nuncio.example.com`. When set, each alert carries a link: `<url>/<short_code>` when a 6-char code is available, else `<url>/alert/<key>` (used in the markdown brief and the Apprise `click` template field). The short route is served by `GET /<code>`; old `/alert/<key>` links keep working. |
 
