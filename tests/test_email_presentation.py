@@ -87,6 +87,14 @@ def test_build_envelope_populates_all_email_fields():
     assert env.email_text.startswith("❗ web-1 — nginx") or "web-1" in env.email_text
 
 
+def test_recovery_display_tier_sets_ok_subject_and_issue_preview():
+    env = envelope(severity="ok", tier="p0", display_tier="ok")
+    assert env.email_subject.startswith("[OK] ")
+    assert env.email_text.startswith("Issue: ")
+    assert "display:none" in env.email_html
+    assert ">OK</span>" in env.email_html
+
+
 class FakeSMTP:
     instances = []
 

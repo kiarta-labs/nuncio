@@ -406,9 +406,11 @@ class App:
     def _resolve_tier(self, alert, default_tier):
         """The routing tier for one parsed alert: the payload's own tier
         wins over the `?tier=` URL value, which wins over the configured
-        default; a recovery (severity ok) takes `tier_recovery` when that is
-        set. A non-empty value that fails validation counts as missing (and
-        bumps nuncio_tier_invalid_total). Returns "" for none."""
+        default. A recovery (severity ok) keeps that SOURCE tier for channel
+        routing; its `tier_recovery` (when set) is recorded as `display_tier`
+        for the Apprise tag and the email `[OK]` subject. A non-empty value
+        that fails validation counts as missing (and bumps
+        nuncio_tier_invalid_total). Returns "" for none."""
         tier = None
         for candidate in (alert.get("tier"), default_tier):
             if candidate in (None, ""):
@@ -419,9 +421,13 @@ class App:
             self.metrics.inc("tier_invalid")
         if not tier:
             tier = self.tier_default
-        if self.tier_recovery and alert.get("severity") == "ok":
-            tier = self.tier_recovery
-        return tier or ""
+        source_tier = tier or ""
+        alert["display_tier"] = (
+            self.tier_recovery
+            if self.tier_recovery and alert.get("severity") == "ok"
+            else source_tier
+        )
+        return source_tier
 
     def ingest(self, source_name, payload, headers=None, default_severity=None, default_tier=None):
         """persist-before-ACK, once per ParsedAlert the adapter produces.

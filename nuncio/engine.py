@@ -827,6 +827,7 @@ class Engine:
                 pass  # a store hiccup must never cost the link/alert
             return {
                 "tier": normalize_tier(a.get("tier")) or "",
+                "display_tier": normalize_tier(a.get("display_tier")) or normalize_tier(a.get("tier")) or "",
                 "state": str(a.get("state") or ""),
                 "source": str(a.get("source") or ""),
                 "group": group_for(a),

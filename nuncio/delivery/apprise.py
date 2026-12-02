@@ -155,7 +155,7 @@ class Apprise(DeliveryAdapter):
             if tpl:
                 payload["template"] = tpl
         bare = {k: v for k, v in payload.items() if k != "template"}  # same message, no template
-        tier = str(kw.get("tier") or "")
+        tier = str(kw.get("display_tier") or kw.get("tier") or "")
         if not (self.tier_tag and tier):
             ok, status = self._post(self.url, payload)
             if not ok and status == 400 and "template" in payload:

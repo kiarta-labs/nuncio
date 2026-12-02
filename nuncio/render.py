@@ -60,7 +60,7 @@ def _evidence_appendix(sections_red, evidence_max_bytes):
 def build_envelope(enrichment_text, red_raw, severity="unknown", host="", service="",
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
-                    tier="", state="", source="", group="", link="", alert_id="",
+                    tier="", display_tier="", state="", source="", group="", link="", alert_id="",
                     value="", email_max_bytes=100000) -> Envelope:
     """Build the one Envelope delivered for an alert.
 
@@ -101,6 +101,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         detail_html=None, notify_type=severity_to_notify_type(severity), marker=marker,
         tier=tier or "", state=state or "", source=source or "", group=group or "",
         link=link or "", alert_id=alert_id or "",
+        display_tier=display_tier or tier or "",
         subtitle=build_subtitle(tier, state, source, recurrence_text(recurrence_count, window_label)),
         brief_md=build_brief_md_enriched(enrichment_text, link or ""),
         brief_title=build_brief_title(
@@ -116,7 +117,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                                              cap_bytes=evidence_max_bytes)
         except Exception:
             detail_html = None
-    email_subject = build_email_subject(severity, tier, headline)
+    email_subject = build_email_subject(severity, display_tier or tier, headline)
     email_html = build_email_html(envelope, sections_red=sections_red,
                                   cap_bytes=email_max_bytes)
     email_text = build_email_text(envelope, sections_red=sections_red,

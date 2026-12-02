@@ -112,12 +112,17 @@ def test_missing_tier_takes_configured_default(tmp_path):
     store.close()
 
 
-def test_recovery_tier_overrides_for_ok_severity_only(tmp_path):
+def test_recovery_tier_overrides_presentation_only(tmp_path):
     app, store = make_app(tmp_path, tier_recovery="digest")
     app.ingest("generic", {"host": "web-1", "message": "up again", "severity": "ok", "tier": "p0"})
     app.ingest("generic", {"host": "web-2", "message": "down", "severity": "critical", "tier": "p0"})
-    tiers = {a["host"]: a["tier"] for a in (queued_alert(app), queued_alert(app))}
-    assert tiers == {"web-1": "digest", "web-2": "p0"}
+    alerts = (queued_alert(app), queued_alert(app))
+    tiers = {a["host"]: a["tier"] for a in alerts}
+    displays = {a["host"]: a.get("display_tier") for a in alerts}
+    # The source tier still drives NUNCIO_TIER_CHANNELS (so a p0 recovery
+    # reaches email + Pushover); only the presentation tier becomes `ok`.
+    assert tiers == {"web-1": "p0", "web-2": "p0"}
+    assert displays == {"web-1": "digest", "web-2": "p0"}
     store.close()
 
 

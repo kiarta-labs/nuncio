@@ -196,6 +196,7 @@ class Dispatch:
                         host=envelope.host, service=envelope.service,
                         html=html,
                         tier=envelope.tier, state=envelope.state, source=envelope.source,
+                        display_tier=getattr(envelope, "display_tier", "") or envelope.tier,
                         group=envelope.group, link=envelope.link,
                         alert_id=envelope.alert_id,
                         subtitle=(envelope.brief_subtitle if verbosity == BRIEF
