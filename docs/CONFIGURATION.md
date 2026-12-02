@@ -138,6 +138,7 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_EMAIL_TO` | `""` | Comma-separated `To:` address(es) -- a delivery target, treated as a credential. |
 | `NUNCIO_EMAIL_TLS` | `starttls` | One of `starttls`, `ssl`, `none`. |
 | `NUNCIO_EMAIL_SUBJECT_PREFIX` | `""` | Prepended to the subject, e.g. `[Nuncio]`. The tier prefix (`[P0]`, `[OK]`) follows. |
+| `NUNCIO_EMAIL_FROM_NAME` | `""` | Display name for the From header, e.g. `Nuncio`. The address stays `NUNCIO_EMAIL_FROM`, so the envelope, `Message-ID` domain and `Reply-To` remain the plain address. |
 | `NUNCIO_EMAIL_REPLY_TO` | `""` | `Reply-To` address; empty uses `NUNCIO_EMAIL_FROM`. |
 | `NUNCIO_EMAIL_MAX_BYTES` | `100000` | Cap on the HTML email; evidence is dropped least-important-first, then a hard byte cut as last resort. Gmail clips around 102 KB. |
 | `NUNCIO_PUSHOVER_TOKEN` | `""` | Pushover application token. |

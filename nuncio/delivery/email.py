@@ -52,6 +52,7 @@ class Email(DeliveryAdapter):
         self.user = cfg.get("user") or None
         self.password = cfg.get("password") or None
         self.from_addr = cfg.get("from_addr") or None
+        self.from_name = _header(cfg.get("from_name"))
         to_raw = cfg.get("to") or ""
         self.to = [a.strip() for a in to_raw.split(",") if a.strip()]
         self.tls = (cfg.get("tls") or "starttls").strip().lower()
@@ -86,7 +87,8 @@ class Email(DeliveryAdapter):
         # Header-injection guard: each header value is CR/LF-free and capped.
         msg["Subject"] = self._subject(title, tier, severity)
         if self.from_addr:
-            msg["From"] = _header(self.from_addr)
+            from_addr = _header(self.from_addr)
+            msg["From"] = f"{self.from_name} <{from_addr}>" if self.from_name else from_addr
         msg["To"] = ", ".join(_header(a) for a in self.to)
         reply_to = self.reply_to or self.from_addr
         if reply_to:

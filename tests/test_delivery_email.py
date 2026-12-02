@@ -44,6 +44,16 @@ def base_cfg(**overrides):
     return cfg
 
 
+def test_from_display_name_keeps_address_and_message_id_domain():
+    Factory = factory()
+    a = Email(base_cfg(from_name="Nuncio"), smtp_factory=Factory)
+    assert a.send("Alert", "body", "critical") is True
+    msg = FakeSMTP.instances[0].sent[0]
+    assert msg["From"] == "Nuncio <nuncio@example.com>"
+    assert "@example.com" in msg["Message-ID"]
+    assert msg["Reply-To"] == "nuncio@example.com"
+
+
 def test_multipart_alternative_when_html_present():
     Factory = factory()
     a = Email(base_cfg(), smtp_factory=Factory)
