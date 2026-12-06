@@ -171,3 +171,96 @@ def test_brief_text_likely_causes_include_is_not_a_cause_line():
 def test_brief_text_likely_cause_colon():
     assert build_brief_text_enriched("Issue.\nLikely cause: X", severity="critical") == "Likely: X."
     assert build_brief_text_enriched("Issue.\nLikely caused by Y", severity="critical") == "Likely: Y."
+
+
+# --- NUNCIO_BRIEF_DETAIL (0.9.2) ---
+
+def test_summary_detail_prepends_the_model_summary():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="summary")
+    assert body.startswith("GPU hot spot 106.7C; second firing in 48h, resolved 21m ago.")
+    assert "Likely: inadequate cooling under load." in body
+    assert "Next: check GPU fan/pump RPM." in body
+
+
+def test_issue_detail_prepends_the_raw_issue():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="issue",
+                                     raw_issue="GPU hot spot 106.7C")
+    assert body.startswith("GPU hot spot 106.7C\n")
+    assert "Likely: inadequate cooling under load." in body
+
+
+def test_both_detail_prepends_raw_and_summary():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="both",
+                                     raw_issue="GPU hot spot 106.7C")
+    assert body.startswith("GPU hot spot 106.7C\nGPU hot spot 106.7C; second firing")
+    assert "Likely: inadequate cooling under load." in body
+
+
+def test_both_detail_dedupes_exact_duplicate():
+    issue = "GPU hot spot 106.7C; second firing in 48h, resolved 21m ago."
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="both", raw_issue=issue)
+    assert body.count("GPU hot spot 106.7C") == 1
+
+
+def test_both_detail_drops_low_value_raw():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="both",
+                                     raw_issue="Insufficient signal")
+    assert "Insufficient signal" not in body
+    assert "GPU hot spot 106.7C; second firing" in body
+
+
+def test_both_detail_empty_raw_uses_summary():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="both", raw_issue="")
+    assert body.startswith("GPU hot spot 106.7C; second firing")
+
+
+def test_both_detail_caps_240():
+    body = build_brief_text_enriched(ENRICH, severity="warning", detail="both",
+                                     raw_issue="x " * 200)
+    assert len(body) <= 240
+
+
+def test_recovery_summary_detail_keeps_the_model_line():
+    body = build_brief_text_enriched(
+        "GPU hot spot resolved at 01:20 after recurring since 00:54.", severity="ok",
+        detail="summary")
+    assert body == "GPU hot spot resolved at 01:20 after recurring since 00:54."
+
+
+def test_recovery_issue_detail_prepends_resolved():
+    body = build_brief_text_enriched(
+        "GPU hot spot resolved at 01:20.", severity="ok", detail="issue",
+        raw_issue="GPU hot spot 106.7C")
+    assert body == "Resolved: GPU hot spot 106.7C"
+
+
+def test_recovery_both_detail_keeps_both():
+    body = build_brief_text_enriched(
+        "GPU hot spot resolved at 01:20 after recurring since 00:54.", severity="ok",
+        detail="both", raw_issue="GPU hot spot 106.7C")
+    assert body == ("Resolved: GPU hot spot 106.7C\n"
+                    "GPU hot spot resolved at 01:20 after recurring since 00:54.")
+
+
+def test_recovery_both_detail_skips_bare_resolved():
+    body = build_brief_text_enriched("Resolved.", severity="ok", detail="both",
+                                     raw_issue="GPU hot spot 106.7C")
+    assert body == "Resolved: GPU hot spot 106.7C"
+
+
+def test_build_envelope_brief_detail_both():
+    env = build_envelope(
+        ENRICH, RAW, severity="warning", host="", service=(
+            "kiritpc GPU hot spot temperature high"),
+        value="106.7C", entity="kiritpc GPU hot spot temperature high",
+        brief_detail="both")
+    assert env.brief_text.startswith("GPU hot spot 106.7C\n")
+    assert "Likely: inadequate cooling under load." in env.brief_text
+
+
+def test_bare_url_is_stripped_from_the_brief():
+    body = build_brief_text_enriched(
+        "Pool exhausted. See https://example.com/x\nLikely cause: a leak.",
+        severity="critical", detail="summary")
+    assert "http" not in body
+    assert "Likely: a leak." in body

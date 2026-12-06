@@ -12,6 +12,7 @@ from nuncio.envelope import (
     build_brief_text_enriched, build_brief_text_raw, build_brief_title,
     build_detail_html, build_email_html, build_email_subject, build_email_text,
     build_headline, build_subtitle, recurrence_text, severity_to_notify_type,
+    summarize_raw,
 )
 
 RAW_FALLBACK_MARKER = "[enrichment unavailable]"
@@ -61,7 +62,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
                     tier="", display_tier="", state="", source="", group="", link="", alert_id="",
-                    value="", email_max_bytes=100000, episode="",
+                    value="", email_max_bytes=100000, episode="", brief_detail="off",
                     title_rule=False, title_subject="", title_clause="",
                     threshold="") -> Envelope:
     """Build the one Envelope delivered for an alert.
@@ -114,7 +115,10 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         brief_subtitle=build_brief_subtitle(
             recurrence_text(recurrence_count, window_label)),
         brief_text=(build_brief_text_raw(red_raw, unavailable=True) if marker
-                    else build_brief_text_enriched(enrichment_text, severity=severity)),
+                    else build_brief_text_enriched(
+                        enrichment_text, severity=severity, detail=brief_detail,
+                        raw_issue=(summarize_raw(red_raw, entity, host, service)
+                                   if brief_detail != "off" else ""))),
     )
     if detail_html is None:
         try:
