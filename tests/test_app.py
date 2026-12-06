@@ -152,9 +152,16 @@ def test_queue_full_load_sheds_persists_for_maintenance(app):
     assert app.metrics.failures.get("queue") == 1
 
 
-def test_non_dict_body_rejected(app):
-    assert app.ingest("checkmk", [1, 2, 3]) == 400
-    assert app.ingest("checkmk", "not a dict") == 400
+def _keys(app):
+    return [r[0] for r in app.store._conn.execute("SELECT key FROM alerts").fetchall()]
+
+
+def test_non_dict_body_becomes_a_raw_alert(app):
+    assert app.ingest("checkmk", [1, 2, 3]) == 200
+    assert app.ingest("checkmk", "not a dict") == 200
+    assert app.metrics.ingest_malformed[("checkmk", "not_object")] == 2
+    assert app.store.get_status(next(iter(
+        r for r in _keys(app) if r.startswith("checkmk:malformed/")))) is not None
 
 
 def test_persist_failure_returns_500(app, monkeypatch):
@@ -288,8 +295,8 @@ def test_status_code_contract_persist_failure_5xx_not_2xx(app, monkeypatch):
     assert app.ingest("checkmk", notify(9)) == 500  # RETRY -- source should re-fire
 
 
-def test_status_code_contract_unparseable_4xx_not_retryable(app):
-    assert app.ingest("checkmk", [1, 2, 3]) == 400  # permanently unparseable
+def test_status_code_contract_unparseable_is_delivered_raw(app):
+    assert app.ingest("checkmk", [1, 2, 3]) == 200  # delivered raw, never refused
 
 
 # --- full end-to-end bypass flow with a real Engine + Store + worker ---
@@ -846,8 +853,9 @@ def test_ingest_survives_adapter_parse_exception(app, monkeypatch):
             raise RuntimeError("adapter broke")
 
     monkeypatch.setattr(sources_mod, "get", lambda name: BoomAdapter())
-    assert app.ingest("checkmk", notify(1)) == 400
+    assert app.ingest("checkmk", notify(1)) == 200
     assert app.metrics.failures.get("parse") == 1
+    assert app.metrics.ingest_malformed[("checkmk", "adapter")] == 1
 
 
 def test_ingest_zero_alert_batch_returns_200_and_persists_nothing(app, monkeypatch):
@@ -867,9 +875,9 @@ def test_ingest_zero_alert_batch_returns_200_and_persists_nothing(app, monkeypat
     assert app.metrics.ingested == 0  # nothing was persisted or queued
 
 
-def test_ingest_parse_raising_still_returns_400(app, monkeypatch):
+def test_ingest_parse_raising_is_delivered_raw(app, monkeypatch):
     # Contrast with the zero-alert case above: a parse that RAISES is
-    # genuinely malformed and must stay 400 (do not retry).
+    # unparseable, and is delivered raw rather than refused.
     from nuncio import sources as sources_mod
 
     class BoomAdapter:
@@ -877,7 +885,7 @@ def test_ingest_parse_raising_still_returns_400(app, monkeypatch):
             raise RuntimeError("truly malformed")
 
     monkeypatch.setattr(sources_mod, "get", lambda name: BoomAdapter())
-    assert app.ingest("checkmk", notify(1)) == 400
+    assert app.ingest("checkmk", notify(1)) == 200
 
 
 def test_ingest_survives_redact_exception_uses_raw_text_verbatim(app, monkeypatch):
@@ -1716,7 +1724,7 @@ def test_post_ingest_with_no_content_length_400s(live_server):
     assert status == 400
 
 
-def test_post_ingest_bad_json_body_400s(live_server):
+def test_post_ingest_bad_json_body_is_accepted_and_delivered_raw(live_server):
     _app, _store, base = live_server
     req = urllib.request.Request(base + "/ingest/generic", data=b"not valid json{{{", method="POST")
     req.add_header("Content-Type", "application/json")
@@ -1725,8 +1733,8 @@ def test_post_ingest_bad_json_body_400s(live_server):
             status, body = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, body = e.code, e.read()
-    assert status == 400
-    assert body == b"bad request"
+    assert status == 200
+    assert body == b"ok"
 
 
 def test_post_ingest_generic_path_uses_payload_source_or_default(live_server):
@@ -1785,3 +1793,51 @@ def test_ingest_token_compared_constant_time_not_by_naive_equality(monkeypatch, 
     monkeypatch.setattr("nuncio.server.hmac.compare_digest", spy)
     _post_with_token(base + "/ingest/generic", {"host": "h", "message": "x"}, "some-token")
     assert calls  # compare_digest was actually used, not `==`
+
+
+# --- structural identifiers are spared at ingest; episode rides the alert ---
+
+def _rule_adapter(service, message):
+    from nuncio.model import ParsedAlert
+
+    class RuleAdapter:
+        def parse(self, payload, headers):
+            return [ParsedAlert(
+                key="generic:rule-1",
+                alert={"host": "-", "service": service, "service_role": "rule",
+                       "state": "firing", "severity": "warning", "output": message},
+                raw_text=f"[logs] {service} fired -- {message}",
+                identity="rule/logs")]
+
+    return RuleAdapter()
+
+
+def test_ingest_spares_the_rule_name_but_redacts_other_high_entropy_text(app, monkeypatch):
+    from nuncio import sources as sources_mod
+
+    service = "Qx7vK2mP9aZr4TbN8wLc3HdF"  # 24 chars, mixed class
+    other = "9fK3nQ7xZ2mP8vB4tL6wRc1Yd5Hs0JgA"
+    monkeypatch.setattr(sources_mod, "get", lambda name: _rule_adapter(service, other))
+    assert app.ingest("generic", {"a": 1}) == 200
+    stored = app.store.get_payload("generic:rule-1")
+    assert service in stored
+    assert other not in stored
+
+
+def test_ingest_sets_the_episode_from_the_identity(app, monkeypatch):
+    from nuncio import sources as sources_mod
+
+    monkeypatch.setattr(sources_mod, "get", lambda name: _rule_adapter("example-rule", "x"))
+    app.ingest("generic", {"a": 1})
+    assert app.q.get_nowait()[3]["episode"] == "rule/logs"
+
+
+def test_a_failing_spare_computation_still_redacts(app, monkeypatch):
+    from nuncio import sources as sources_mod
+
+    other = "9fK3nQ7xZ2mP8vB4tL6wRc1Yd5Hs0JgA"
+    monkeypatch.setattr(sources_mod, "get", lambda name: _rule_adapter("example-rule", other))
+    monkeypatch.setattr("nuncio.server.structural_identifiers",
+                        lambda alert: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert app.ingest("generic", {"a": 1}) == 200
+    assert other not in app.store.get_payload("generic:rule-1")

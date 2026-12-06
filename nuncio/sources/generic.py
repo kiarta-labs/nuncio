@@ -17,7 +17,7 @@ import hashlib
 import json
 import time
 
-from nuncio.model import ParsedAlert, normalize_severity
+from nuncio.model import ParsedAlert, is_unexpanded_placeholder, normalize_severity
 from nuncio.sources import SourceAdapter, register
 
 _HOST_KEYS = ("host", "hostname", "instance")
@@ -31,9 +31,22 @@ _clock = time.time  # overridable for tests
 def _first(payload, keys, default=None):
     for k in keys:
         v = payload.get(k)
-        if v:
+        if v and not is_unexpanded_placeholder(v):
             return v
     return default
+
+
+def _links(payload):
+    """`alert["links"]` from a `url`/`link` field: http(s) only, joined with
+    " · " (same shape as the Grafana adapter); None when nothing usable."""
+    out = []
+    for k in ("url", "link"):
+        v = payload.get(k)
+        if (isinstance(v, str) and not is_unexpanded_placeholder(v)
+                and v.strip().lower().startswith(("http://", "https://"))
+                and v.strip() not in out):
+            out.append(v.strip())
+    return " · ".join(out) if out else None
 
 
 @register
@@ -65,6 +78,9 @@ class Generic(SourceAdapter):
         # (nuncio.server.App.ingest) so one rule covers every source.
         if payload.get("tier") not in (None, ""):
             alert["tier"] = str(payload["tier"])
+        links = _links(payload)
+        if links:
+            alert["links"] = links
         canon = json.dumps(payload, sort_keys=True, default=str).encode()
         digest = hashlib.sha256(canon).hexdigest()[:16]
         minute_bucket = int(_clock() // 60)  # dedup tight retries, not distinct events

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from html import escape as _html_escape
 from urllib.parse import quote as _url_quote, urlsplit as _urlsplit
 
-from nuncio.model import real_host
+from nuncio.model import is_unexpanded_placeholder, real_host
 
 # severity -> ntfy's 1(min)-5(max) priority header. Canonical home for this
 # table; nuncio/delivery/ntfy.py imports it under its old local name so that
@@ -40,6 +40,30 @@ def severity_symbol(severity) -> str:
         return _SEV_LABEL.get(severity, _SEV_LABEL["unknown"])
     except Exception:
         return _SEV_LABEL["unknown"]
+
+
+def _rule_unit(alert):
+    """The alert's unit when it is a real value (not an unexpanded template
+    placeholder, has an alphanumeric). Never raises."""
+    try:
+        unit = str((alert or {}).get("unit") or "").strip()
+        if unit and any(c.isalnum() for c in unit) and not is_unexpanded_placeholder(unit):
+            return unit
+    except Exception:
+        pass
+    return ""
+
+
+def title_subject(alert) -> str:
+    """The workload a rule-role alert fired on: its unit, else the real host,
+    else "". Non-rule alerts give "" (their titles are unchanged). Never
+    raises."""
+    try:
+        if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+            return ""
+        return _rule_unit(alert) or real_host(alert.get("host")) or ""
+    except Exception:
+        return ""
 
 
 def best_display_name(alert) -> str:
@@ -63,6 +87,11 @@ def best_display_name(alert) -> str:
             return text
 
         service = _clean(d.get("service"))
+        if d.get("service_role") == "rule":
+            unit = _rule_unit(d)
+            if unit:
+                # A rule name is not a workload: name the unit it fired on.
+                service = unit
         if host and service:
             entity = f"{host}/{service}"
         elif host:
@@ -151,6 +180,9 @@ class Envelope:
     email_subject: str = ""
     email_html: str = ""
     email_text: str = ""
+    # Stable episode identity (firing and its resolve share it); lets a
+    # channel pair a resolve with its firing when host/service differ.
+    episode: str = ""
 
 
 def _truncate(s, limit):
@@ -621,6 +653,9 @@ _SERVICE_TAIL_WORDS = frozenset({
     "temperature", "high", "low", "usage", "utilization", "utilisation",
     "sensor", "alert", "status", "warning", "critical",
 })
+_COUNT_RE = re.compile(r"^\s*count\s*=\s*(\d+)\s*$", re.I)
+_NUM_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _METRIC_RE = re.compile(r"([-+]?\d+(?:\.\d+)?)\s*(%|°?[CF])?", re.I)
 
 
@@ -669,6 +704,9 @@ def format_metric(value):
     Empty when no number is present. Never raises."""
     try:
         text = str(value or "")
+        count = _COUNT_RE.match(text)
+        if count:
+            return f"×{count.group(1)}"[:_METRIC_MAX]
         matches = list(_METRIC_RE.finditer(text))
         if not matches:
             return ""
@@ -685,11 +723,42 @@ def format_metric(value):
         return ""
 
 
-def build_brief_title(severity, host, service, value="", entity="", summary=""):
+def _rule_brief_title(sev, severity, service, value, rule_subject, clause, threshold):
+    """Title for an alert whose `service` is a rule name (service_role ==
+    "rule"): `emoji subject — clause|rule-name metric`."""
+    name = short_service(service) or "alert"
+    head = rule_subject or name
+    prefix = f"{sev} {head}"
+    clause = _CTRL_RE.sub("", str(clause or ""))
+    clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(prefix)))
+    if clause:
+        try:
+            if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
+                clause = ""
+        except Exception:
+            pass
+    tail = clause or (name if rule_subject else "")
+    metric = "" if str(severity).lower() == "ok" else format_metric(value)
+    title = prefix
+    if tail and tail != head:
+        title += f" — {tail}"
+    if metric:
+        title += f" {metric}"
+    return _truncate(title, _BRIEF_TITLE_MAX)
+
+
+def build_brief_title(severity, host, service, value="", entity="", summary="",
+                      rule=False, subject="", clause="", threshold=""):
     """The one-line Bark title: emoji + host + short service + metric. No
-    recurrence/state/source/tier. Never raises."""
+    recurrence/state/source/tier. Never raises.
+
+    `rule=True` (the service field is a rule name, not a workload) selects
+    the rule title: the subject (unit or host) leads, then the clause or the
+    rule name. Every other alert keeps the legacy title byte for byte."""
     try:
         sev = _SEV_LABEL.get(severity, _SEV_LABEL["unknown"])
+        if rule:
+            return _rule_brief_title(sev, severity, service, value, subject, clause, threshold)
         h, svc = split_entity(host, service)
         svc = short_service(svc)
         if not svc:
@@ -754,12 +823,14 @@ def build_brief_text_enriched(enrichment_text, severity="unknown"):
             return f"Resolved at {match.group(1)}." if match else "Resolved."
         issue, cause, nxt = "", None, None
         for raw in text.splitlines():
+            if raw.lstrip().startswith("---"):
+                break  # a garnish/appendix block, never part of the findings
             line = _clean_brief_line(raw)
             if not line:
                 continue
             if not issue:
                 issue = line
-            match = re.match(r"(?i)likely caus(?:ed by|e)\s*:?\s*(.*)$", line)
+            match = re.match(r"(?i)likely caus(?:ed by\b|e\b)\s*:?\s*(.*)$", line)
             if match and cause is None:
                 cause = match.group(1)
                 continue
@@ -841,7 +912,9 @@ def _email_blocks(envelope):
         issue = lines[0] if lines else (getattr(envelope, "summary", "") or "")
         cause = nxt = None
         for line in lines:
-            match = re.match(r"(?i)likely caus(?:ed by|e)\s*:?\s*(.*)$", line)
+            if line.startswith("---"):
+                break
+            match = re.match(r"(?i)likely caus(?:ed by\b|e\b)\s*:?\s*(.*)$", line)
             if match and cause is None:
                 cause = match.group(1).strip()
             match = re.match(r"(?i)next:\s*(.*)$", line)

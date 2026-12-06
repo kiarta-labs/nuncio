@@ -103,10 +103,21 @@ class SourceAdapter:
     def parse(self, payload: dict, headers: dict):
         """Map ONE native POST body to a list[ParsedAlert]. May return
         several (Prometheus Alertmanager and Grafana both batch multiple
-        alerts in one webhook body). Raise ValueError on unparseable input
-        (the server maps that to HTTP 400). MUST be pure: no I/O, no clock
-        (use payload timestamps) — see nuncio/sources/generic.py for the one
-        documented, narrow exception and why it's necessary."""
+        alerts in one webhook body). Raise ValueError on unparseable input;
+        the server then delivers the original body verbatim as an
+        unparseable-payload alert rather than dropping it. MUST be pure: no
+        I/O, no clock (use payload timestamps) — see
+        nuncio/sources/generic.py and openobserve.py for the documented,
+        narrow minute-bucket exception and why it's necessary.
+
+        Optional alert keys an adapter may set beyond the canonical fields:
+        `service_role == "rule"` (the `service` value names an alert rule,
+        not a workload, so it is not used as a container/unit), `value` (an
+        OBSERVED value only), `threshold` (the condition or limit text),
+        `end_time`, and `links` (http/https URLs joined with " · "). A
+        template variable the sender left unexpanded (a whole value such as
+        `{hostname}`) carries no information; adapters should treat it as
+        absent via `nuncio.model.is_unexpanded_placeholder`."""
         raise NotImplementedError
 
 

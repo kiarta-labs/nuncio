@@ -216,3 +216,41 @@ def test_retrying_and_dispatch_forward_maintain():
     d = Dispatch([("sink", Retrying(Sink(), retries=0), "full")])
     d.maintain()
     assert calls == ["maintained"]
+
+
+def test_episode_tag_uses_source_and_episode_when_set():
+    a = _episode_tag("openobserve", "web01", "app-errors", "", episode="app-errors/syslog")
+    b = _episode_tag("openobserve", "-", "other", "x", episode="app-errors/syslog")
+    assert a == b
+    assert a != _episode_tag("openobserve", "web01", "app-errors", "")
+    assert a != _episode_tag("grafana", "web01", "app-errors", "", episode="app-errors/syslog")
+
+
+def test_episode_tag_without_episode_is_unchanged():
+    assert _episode_tag("s", "h", "v", "f") == _episode_tag("s", "h", "v", "f", episode="")
+
+
+def test_resolve_with_different_host_cancels_via_episode():
+    t = Fake([ok("rcpt-9"), (200, '{"status":1}'), ok()])
+    a = adapter(t)
+    fire = dict(KW, source="openobserve", host="web01", service="app-errors",
+                episode="app-errors/syslog")
+    assert a.send("DOWN", "b", "critical", **fire) is True
+    res = dict(fire, host="-", state="resolved")
+    assert a.send("ok", "b", "ok", **res) is True
+    assert "/1/receipts/rcpt-9/cancel.json" in t.calls[1][1]
+    assert a._receipts == {}
+
+
+def test_dispatch_passes_episode_to_adapters():
+    from nuncio.envelope import Envelope
+    seen = {}
+
+    class A:
+        def send(self, title, body, severity="unknown", **kw):
+            seen.update(kw)
+            return True
+    d = Dispatch([("x", A(), "full")])
+    d.send(Envelope(severity="critical", host="h", service="s", headline="h", summary="s",
+                    detail="d", episode="ep/1"))
+    assert seen.get("episode") == "ep/1"

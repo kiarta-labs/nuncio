@@ -61,7 +61,9 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     marker=False, detail_html=None, recurrence_count=0, window_label="",
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
                     tier="", display_tier="", state="", source="", group="", link="", alert_id="",
-                    value="", email_max_bytes=100000) -> Envelope:
+                    value="", email_max_bytes=100000, episode="",
+                    title_rule=False, title_subject="", title_clause="",
+                    threshold="") -> Envelope:
     """Build the one Envelope delivered for an alert.
 
     `enrichment_text` is the (already knowledge-garnished, if applicable)
@@ -102,10 +104,13 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         tier=tier or "", state=state or "", source=source or "", group=group or "",
         link=link or "", alert_id=alert_id or "",
         display_tier=display_tier or tier or "",
+        episode=episode or "",
         subtitle=build_subtitle(tier, state, source, recurrence_text(recurrence_count, window_label)),
         brief_md=build_brief_md_enriched(enrichment_text, link or ""),
         brief_title=build_brief_title(
-            severity, host, service, value=value, entity=entity, summary=summary),
+            severity, host, service, value=value, entity=entity, summary=summary,
+            rule=bool(title_rule), subject=title_subject or "",
+            clause=title_clause or "", threshold=threshold or ""),
         brief_subtitle=build_brief_subtitle(
             recurrence_text(recurrence_count, window_label)),
         brief_text=(build_brief_text_raw(red_raw, unavailable=True) if marker

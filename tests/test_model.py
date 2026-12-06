@@ -183,3 +183,30 @@ def test_module_source_documents_the_extras_allowlist_accurately():
     assert "dropped" in source.lower()
     # the old, now-inaccurate blanket claim must be gone
     assert "extras allowed and\n# ignored downstream — they still flow into the prompt" not in source
+
+
+# --- N3: service_role == "rule" ---
+from nuncio.model import score_categories
+
+
+def test_rule_role_service_alone_is_generic():
+    a = {"host": "-", "service": "example-rule", "output": "x", "service_role": "rule"}
+    assert score_categories(a)["container"] == 0
+    assert categorize(a) == "generic"
+
+
+def test_rule_role_with_unit_is_container():
+    a = {"host": "-", "service": "example-rule", "unit": "web_1", "output": "x",
+         "service_role": "rule"}
+    assert score_categories(a)["container"] == 1
+    assert categorize(a) == "container"
+
+
+def test_non_rule_bare_service_is_container():
+    a = {"host": "-", "service": "web_1", "output": "x"}
+    assert categorize(a) == "container"
+
+
+def test_rule_name_with_keyword_still_scores_storage():
+    a = {"host": "-", "service": "cifs-errors", "output": "x", "service_role": "rule"}
+    assert categorize(a) == "storage"

@@ -1395,7 +1395,10 @@ def test_knowledge_plane_category_derived_from_categorize_when_it_matches_table(
     dlv = FakeDelivery()
     know = FakeKnowledgeLLM()
     eng = make_engine_with_knowledge(store, llm, dlv, FakeClock(), know, knowledge_enabled=True)
-    eng.process("k1", ALERT, RAW)  # ALERT has no "category" key but has "service"
+    # No "category" key: the class is derived, and a keyword in the alert text
+    # ("container") is the evidence the garnish gate requires. A bare service
+    # field alone is deliberately not enough (see test_knowledge_gate.py).
+    eng.process("k1", dict(ALERT, output="container exited unexpectedly"), RAW)
     assert len(know.calls) == 1
 
 
@@ -2443,3 +2446,80 @@ def test_ok_leg_detail_is_stub_without_cause_or_garnish(store):
     assert "Likely caused by" not in detail
     assert "Next:" not in detail
     assert "General guidance" not in detail
+
+
+# --- N8 engine wiring: spare the rule alert's own identifiers from the entropy backstop ---
+
+_SPARE_SVC = "Qx7Zk2Lm9Pw4Rt8Vb3Nc5Dh"
+_OTHER_TOKEN = "Hj4Kp8Ws2Ye6Ua9Gf3Tr1Bn"
+
+
+def _spare_alert(**kw):
+    a = {"host": "-", "service": _SPARE_SVC, "service_role": "rule", "state": "firing",
+         "severity": "critical", "output": f"seen {_OTHER_TOKEN}"}
+    a.update(kw)
+    return a
+
+
+def test_rule_service_survives_entropy_backstop_other_token_redacted(store):
+    alert = _spare_alert()
+    raw = f"{_SPARE_SVC} / CRIT / seen {_OTHER_TOKEN}"
+    store.persist("k1", raw)
+    llm = FakeLLM([("ok", VALID)])
+    dlv = FakeDelivery()
+    make_engine(store, llm, dlv, FakeClock()).process("k1", alert, raw)
+    prompt = str(llm.calls[0])
+    assert _SPARE_SVC in prompt
+    assert _OTHER_TOKEN not in prompt
+    detail = dlv.sent[0].detail
+    assert _SPARE_SVC in detail and _OTHER_TOKEN not in detail
+
+
+def test_non_rule_alert_gets_no_sparing(store):
+    alert = _spare_alert()
+    alert.pop("service_role")
+    raw = f"{_SPARE_SVC} / CRIT"
+    store.persist("k1", raw)
+    llm = FakeLLM([("ok", VALID)])
+    dlv = FakeDelivery()
+    make_engine(store, llm, dlv, FakeClock()).process("k1", alert, raw)
+    assert _SPARE_SVC not in str(llm.calls[0])
+    # (the deterministic "Affected:" header is built from the alert fields, as before)
+    assert _SPARE_SVC not in dlv.sent[0].detail.split("--- Raw alert:")[1]
+
+
+def test_spare_computation_failure_falls_back_to_full_redaction(store, monkeypatch):
+    import nuncio.engine as engine_mod
+    monkeypatch.setattr(engine_mod, "structural_identifiers",
+                        lambda a: (_ for _ in ()).throw(RuntimeError("boom")))
+    alert = _spare_alert()
+    raw = f"{_SPARE_SVC} / CRIT"
+    store.persist("k1", raw)
+    llm = FakeLLM([("ok", VALID)])
+    dlv = FakeDelivery()
+    assert make_engine(store, llm, dlv, FakeClock()).process("k1", alert, raw) == "enriched"
+    assert _SPARE_SVC not in str(llm.calls[0])
+
+
+def test_injected_redactor_never_receives_spare(store):
+    seen = []
+
+    def fake(text):  # one-arg redactor: a spare kwarg would raise
+        seen.append(text)
+        return text, []
+    eng = Engine(store=store, llm=FakeLLM([("ok", VALID)]), delivery=FakeDelivery(),
+                 budget_s=45.0, per_attempt_s=20.0, delivery_budget_s=3.0, clock=FakeClock(),
+                 redact_fn=fake)
+    store.persist("k1", "raw")
+    assert eng.process("k1", _spare_alert(), "raw") == "enriched"
+    assert seen
+
+
+def test_raw_delivery_also_spares_identifiers(store):
+    alert = _spare_alert()
+    raw = f"{_SPARE_SVC} / CRIT seen {_OTHER_TOKEN}"
+    store.persist("k1", raw)
+    dlv = FakeDelivery()
+    llm = FakeLLM([("err", LLMError("boom"))])
+    make_engine(store, llm, dlv, FakeClock()).process("k1", alert, raw)
+    assert _SPARE_SVC in dlv.sent[0].detail and _OTHER_TOKEN not in dlv.sent[0].detail

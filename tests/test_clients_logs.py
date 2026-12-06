@@ -441,3 +441,19 @@ def test_loki_placeholder_host_behaves_like_missing_host():
     assert client.query("-") == []
     assert client.query("-  ") == []
     assert calls == []
+
+
+def test_openobserve_no_host_and_no_unit_issues_no_http_call():
+    calls = []
+
+    def fake_transport(*a, **k):
+        calls.append(a)
+        return {"hits": [{"message": "x"}]}
+
+    client = OpenObserveClient("http://o2:5080/api/default", transport=fake_transport)
+    assert client.query("-", None, 900) == []
+    assert client.query("", "", 900) == []
+    assert client._query(None, None, 900) == []
+    assert calls == []
+    assert client.query("host01", None, 900) == ["x"]
+    assert len(calls) == 1

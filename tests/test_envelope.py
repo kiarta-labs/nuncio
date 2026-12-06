@@ -335,3 +335,11 @@ def test_build_envelope_without_header_unchanged():
     from nuncio.render import build_envelope
     env = build_envelope("the finding", "raw alert text", severity="critical", host="h", service="s")
     assert env.detail.startswith("the finding\n\n--- Raw alert:")
+
+
+def test_envelope_episode_defaults_empty_and_is_settable():
+    from nuncio.envelope import Envelope
+    e = Envelope(severity="ok", host="", service="", headline="h", summary="s", detail="d")
+    assert e.episode == ""
+    assert Envelope(severity="ok", host="", service="", headline="h", summary="s",
+                    detail="d", episode="a/b").episode == "a/b"

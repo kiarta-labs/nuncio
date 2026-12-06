@@ -188,3 +188,27 @@ def test_dispatch_non_email_full_uses_headline_and_detail():
     assert call["title"] == env.headline
     assert call["body"] == env.detail
     assert call["html"] == env.detail_html
+
+
+# --- `---` separator and the cause regex in the email blocks ---
+
+def _blocks(enrichment):
+    from nuncio.envelope import _email_blocks
+    return _email_blocks(envelope(enrichment_text=enrichment))
+
+
+def test_email_blocks_stop_at_separator():
+    issue, cause, nxt = _blocks(
+        "Pool exhausted.\nLikely cause: a leak.\nNext: restart.\n\n---\n"
+        "General guidance (knowledge plane):\nLikely cause: generic.\nNext: generic.")
+    assert (issue, cause, nxt) == ("Pool exhausted.", "a leak.", "restart.")
+
+
+def test_email_blocks_likely_causes_include_is_not_a_cause():
+    issue, cause, nxt = _blocks("Pool exhausted.\nLikely causes include a leak.")
+    assert cause is None
+
+
+def test_email_blocks_likely_cause_colon_and_by():
+    assert _blocks("Issue.\nLikely cause: X")[1] == "X"
+    assert _blocks("Issue.\nLikely caused by Y")[1] == "Y"

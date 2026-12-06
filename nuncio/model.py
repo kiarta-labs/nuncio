@@ -256,7 +256,9 @@ def score_categories(alert):
     blob = " ".join(str(alert.get(k, "")) for k in ("host", "service", "output"))
     scores = {cat: _HIT_WEIGHT * sum(len(rx.findall(blob)) for rx in patterns)
               for cat, patterns in _CATEGORY_RES.items()}
-    if alert.get("service"):
+    # A rule-role service (service_role == "rule") names the alert rule, not a
+    # workload, so it is no container evidence on its own; a real `unit` is.
+    if alert.get("unit") or (alert.get("service") and alert.get("service_role") != "rule"):
         scores["container"] = scores.get("container", 0) + _SERVICE_PRESENT_WEIGHT
     scores["generic"] = 0
     return scores

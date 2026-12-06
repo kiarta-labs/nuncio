@@ -61,6 +61,9 @@ _EMPTY_MARKERS = {
 }
 
 
+_NEUTRAL_MARKER = "(no host or unit to query)"
+
+
 def _looks_empty(name, text):
     markers = _EMPTY_MARKERS.get(name)
     if not markers or not isinstance(text, str):
@@ -100,6 +103,10 @@ class Gatherer:
             return dict(self._empty_streak)
 
     def _record_empty_streak(self, name, text):
+        # A neutral "nothing to query" marker is neither a found-nothing nor
+        # a found-something result: leave the streak untouched.
+        if isinstance(text, str) and _NEUTRAL_MARKER in text:
+            return
         with self._empty_streak_lock:
             if _looks_empty(name, text):
                 self._empty_streak[name] = self._empty_streak.get(name, 0) + 1

@@ -127,11 +127,12 @@ def test_condition_populates_value_and_query_populates_check_command():
                     condition="count>=10 (got 14)",
                     query="SELECT count(*) FROM syslog WHERE ...")
     out = OpenObserve().parse(payload, headers={})
-    assert out[0].alert["value"] == "count>=10 (got 14)"
+    assert out[0].alert["threshold"] == "count>=10 (got 14)"
+    assert "value" not in out[0].alert
     assert out[0].alert["check_command"] == "SELECT count(*) FROM syslog WHERE ..."
     messages = build_level_a_messages(out[0].alert)
     content = messages[1]["content"]
-    assert "value: count>=10 (got 14)" in content
+    assert "threshold: count>=10 (got 14)" in content
     assert "check: SELECT count(*) FROM syslog WHERE ..." in content
 
 
@@ -141,10 +142,11 @@ def test_alias_sql_maps_to_check_command():
     assert out[0].alert["check_command"] == "SELECT 1"
 
 
-def test_alias_threshold_maps_to_value():
+def test_alias_threshold_maps_to_threshold_not_value():
     payload = dict(RECOMMENDED_TEMPLATE_PAYLOAD, threshold="cpu>90")
     out = OpenObserve().parse(payload, headers={})
-    assert out[0].alert["value"] == "cpu>90"
+    assert out[0].alert["threshold"] == "cpu>90"
+    assert "value" not in out[0].alert
 
 
 def test_alias_result_maps_to_details():
@@ -164,6 +166,7 @@ def test_regression_alert_without_new_extras_is_byte_identical():
         "host": "-", "service": "syslog-flood", "state": "firing",
         "severity": "critical", "output": "16.8k msgs/hr from a single MAC",
         "timestamp": "1752739200000000", "source": "openobserve",
+        "end_time": "1752739260000000", "service_role": "rule",
     }
     assert out[0].key == "openobserve:syslog-flood/syslog/1752739200000000"
     assert out[0].raw_text == "[syslog] syslog-flood — 16.8k msgs/hr from a single MAC"
@@ -314,3 +317,127 @@ def test_template_severity_info_renders_without_cause_or_next_end_to_end():
         assert "watchtower updated 3 containers." in detail
     finally:
         store.close()
+
+
+# --- 0.9.0 confirmed contract ---------------------------------------------
+
+def P(**kw):
+    return dict(RECOMMENDED_TEMPLATE_PAYLOAD, **kw)
+
+
+def parse1(payload):
+    return OpenObserve().parse(payload, headers={})[0]
+
+
+def test_resolved_is_ok_even_with_critical_severity():
+    r = parse1(P(status="resolved"))
+    assert r.alert["severity"] == "ok"
+    assert r.alert["state"] == "resolved"
+    assert r.key == "openobserve:syslog-flood/syslog/1752739200000000/resolved"
+    assert r.identity == parse1(P()).identity == "syslog-flood/syslog"
+    assert r.raw_text.startswith("[syslog] syslog-flood resolved — ")
+
+
+def test_alert_status_alias_and_normalisation():
+    assert parse1(P(alert_status=" RESOLVED ")).alert["state"] == "resolved"
+    assert parse1(P(status="Recovered")).alert["state"] == "resolved"
+    assert parse1(P(status="ok")).alert["severity"] == "ok"
+    f = parse1(P(status="weird"))
+    assert f.alert["state"] == "firing" and f.alert["severity"] == "critical"
+    assert parse1(P(status="firing")).key.endswith("/1752739200000000")
+
+
+def test_resolved_key_without_start_time_uses_bucket():
+    p = {"alert_name": "a", "stream": "s", "status": "resolved"}
+    assert parse1(p).key == "openobserve:a/s/29212321/resolved"
+
+
+def test_count_and_agg_value():
+    assert parse1(P(count="14")).alert["value"] == "count=14"
+    assert parse1(P(count="14", agg_value="3.5")).alert["value"] == "value=3.5"
+    assert parse1(P(count="14", agg_value="")).alert["value"] == "count=14"
+    assert parse1(P(alert_count=7)).alert["value"] == "count=7"
+    assert parse1(P(count=0)).alert["value"] == "count=0"
+    assert parse1(P(alert_agg_value="{alert_agg_value}", count="2")).alert["value"] == "count=2"
+
+
+def test_condition_is_threshold_and_operator_pair():
+    a = parse1(P(condition=">= 10")).alert
+    assert a["threshold"] == ">= 10" and "value" not in a
+    b = parse1(P(alert_operator=">=", alert_threshold="10")).alert
+    assert b["threshold"] == ">= 10"
+
+
+def test_observed_line_in_raw():
+    r = parse1(P(count="14", condition=">= 10"))
+    assert "\nobserved: count=14 (threshold >= 10)" in r.raw_text
+    assert "observed" not in parse1(P()).raw_text
+
+
+def test_links_http_only_joined():
+    assert parse1(P(url="https://o2.example/alerts/1")).alert["links"] == "https://o2.example/alerts/1"
+    assert "links" not in parse1(P(url="javascript:alert(1)")).alert
+    assert "links" not in parse1(P(alert_url="ftp://x/y")).alert
+    r = parse1(P(url="https://a.example/x"))
+    assert r.raw_text.endswith("\nlink: https://a.example/x")
+
+
+def test_rows_list_and_string_reach_raw_and_details():
+    r = parse1(P(rows=["boom one", "boom two"]))
+    assert r.alert["details"] == "boom one\nboom two"
+    assert "\nrows:\nboom one\nboom two" in r.raw_text
+    r2 = parse1(P(rows="a\nb"))
+    assert "\nrows:\na\nb" in r2.raw_text and r2.alert["details"] == "a\nb"
+
+
+def test_rows_capped_and_sanitised():
+    r = parse1(P(rows=[f"row {i}\x07" for i in range(50)]))
+    assert "row 9" in r.raw_text and "row 10" not in r.raw_text
+    assert "…[40 more rows]" in r.raw_text
+    assert "\x07" not in r.raw_text
+    long = parse1(P(rows=["x" * 1000]))
+    assert max(len(l) for l in long.raw_text.splitlines()) <= 300
+
+
+def test_unit_and_host_comma_rule():
+    assert parse1(P(unit="web_1,web_1")).alert["unit"] == "web_1"
+    a = parse1(P(unit="a,b"))
+    assert "unit" not in a.alert and "\nunits: a, b" in a.raw_text
+    h = parse1(P(host="host01, host02"))
+    assert h.alert["host"] == "-" and "\nhosts: host01, host02" in h.raw_text
+    assert parse1(P(host="host01")).alert["host"] == "host01"
+
+
+def test_placeholders_are_absent():
+    a = parse1(P(unit="{container_name}", host="{hostname}", tier="{tier}",
+                 container="web_1")).alert
+    assert a["unit"] == "web_1" and a["host"] == "-" and "tier" not in a
+    b = parse1(P(unit="{container_name}")).alert
+    assert "unit" not in b
+    c = parse1({"alert_name": "{alert_name}", "stream": "{stream_name}", "alertName": "real"})
+    assert c.alert["service"] == "real"
+
+
+def test_service_role_and_end_time_alias():
+    assert parse1(P()).alert["service_role"] == "rule"
+    a = parse1({"alert_name": "a", "stream": "s", "alert_end_time": "123"}).alert
+    assert a["end_time"] == "123"
+    assert parse1({"alert_name": "a", "stream": "s", "endTime": "9"}).alert["end_time"] == "9"
+
+
+def test_description_aliases():
+    assert parse1(P(message="", alert_description="desc")).alert["output"] == "desc"
+
+
+def test_fingerprint_same_with_and_without_rows_and_count():
+    plain = parse1(P()).alert
+    extra = parse1(P(rows=["x"], count="9", condition=">1")).alert
+    assert fp_mod.fingerprint(plain) == fp_mod.fingerprint(extra)
+
+
+def test_no_clock_call_when_start_time_present(monkeypatch):
+    def boom():
+        raise AssertionError("clock used")
+    monkeypatch.setattr(openobserve_mod, "_clock", boom)
+    parse1(P())
+    parse1(P(status="resolved"))

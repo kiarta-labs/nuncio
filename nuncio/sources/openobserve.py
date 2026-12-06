@@ -1,40 +1,46 @@
 """OpenObserve alert-destination webhook adapter.
 
-OpenObserve alert destinations POST a user-defined JSON template — there is
-no single fixed schema. Recommended destination template (paste into the O2
-alert destination's "Body" field) so this adapter's field names line up:
+OpenObserve alert destinations POST a user-defined JSON template, so there is
+no single fixed schema. Recommended destination template (paste into the
+destination's "Body" field) so this adapter's field names line up:
 
-    {
-      "alert_name": "{alert_name}",
-      "stream": "{stream_name}",
-      "org_name": "{org_name}",
-      "start_time": "{start_time}",
-      "end_time": "{end_time}",
-      "severity": "{alert_severity}",
-      "message": "{alert_desc}",
-      "query": "{sql}",
-      "condition": "{condition}",
-      "rows": "{rows}"
-    }
+    {"alert_name":"{alert_name}","stream":"{stream_name}","org_name":"{org_name}",
+     "status":"{alert_status}","severity":"warning","tier":"",
+     "start_time":"{alert_start_time}","end_time":"{alert_end_time}",
+     "message":"{alert_description}","condition":"{alert_operator} {alert_threshold}",
+     "count":"{alert_count}","agg_value":"{alert_agg_value}",
+     "rows":{rows:5},"url":"{alert_url}",
+     "unit":"{container_name}","host":"{hostname}"}
 
-The last three (`query`/`condition`/`rows`) are OPTIONAL and populate the
-canonical `check_command`/`value`/`details` extras (see nuncio/prompt.py's
-`_alert_block`) so a routed O2 log alert carries the firing query, the
-condition/threshold, and the matched log rows as evidence for the LLM. They
-are the biggest single enrichment win for O2 alerts. The RHS placeholder
-names above (`{sql}`, `{condition}`, `{rows}`) are NOT confirmed O2 v0.91-EE
-template variables — verify the actual available variable names in the O2
-alert-destination editor at setup time and adjust the Body accordingly. The
-adapter degrades cleanly (these three extras are simply omitted) when the
-template doesn't populate them, or populates them under a different key --
-see the alias lists in `parse()` below.
+Field mapping:
 
-An additional OPTIONAL `"unit": "{container_name}"` (or `container`/
-`container_name`) field, when the destination template can supply it (e.g. a
-docker/container-scoped source stream), maps to `alert["unit"]` -- Phase
-4.1's source-native evidence: `resolve_unit`/`resolve_unit_strict` then use
-the real container name instead of falling back to the alert's own name,
-so log-lookup and the Phase 3 correlation gate both key off the actual unit.
+* `status` (alias `alert_status`): `resolved`/`ok`/`recovered` marks a
+  recovery -- the alert becomes severity `ok`, state `resolved`, whatever the
+  template's `severity` says, and its store key gets a `/resolved` suffix so
+  it never collides with the firing it closes. Anything else (or absent) is a
+  firing. Enable recovery notifications on the rule to receive resolves.
+* `agg_value` / `count` are OBSERVED values and populate `alert["value"]`
+  (`value=<x>` / `count=<n>`); `condition` (or `trigger`/`threshold`, or
+  `alert_operator` + `alert_threshold`) is the rule's threshold text and
+  populates `alert["threshold"]`, never `value`.
+* `rows` (or `result`/`records`) become `alert["details"]` and a capped
+  `rows:` block in the delivered text; `url` becomes `alert["links"]`
+  (http/https only); `end_time` is kept verbatim.
+* `unit` / `container` / `container_name` and `host` / `instance` / `hostname`
+  accept comma-separated lists: one distinct value is used, several are
+  listed in the text and left out of the structured field.
+* `service` carries the RULE name, flagged by `alert["service_role"] =
+  "rule"`, so downstream code does not treat it as a container or unit.
+* An optional top-level `tier` selects the routing tier.
+* `query`/`sql`/`vrl` populate `check_command`.
+
+Notes on the template: `{alert_*}` values are substituted without JSON
+escaping, so a value containing a quote can make the body invalid JSON (the
+server then delivers it verbatim as an unparseable alert). Row/column
+truncation such as `{rows:5}` works; `{alert_description:N}` does not. A
+rule-specific column that the rule does not select stays as the literal
+`{name}`; this adapter treats such an unexpanded placeholder as absent.
+Start/end times arrive as ISO strings or epoch microseconds.
 
 Point the destination at `POST /ingest/openobserve`. Field names are read
 defensively (several common aliases) so a slightly different template still
@@ -42,30 +48,48 @@ parses instead of hard-failing.
 
 Deliberate, narrow exception to "parse() MUST be pure / no clock" (the base
 SourceAdapter contract), mirroring nuncio/sources/generic.py: if the
-operator's destination template omits `start_time`, the idempotency key
-falls back to an ingest-time minute-bucket rather than a hardcoded constant.
-Falling back to a constant would make every firing of the same alert+stream
-map to ONE key forever -- since `store.persist` is INSERT OR IGNORE, every
-firing after the first would be silently dropped (true loss). The minute
-bucket still dedupes tight retries within the same minute while letting
-distinct firings in different minutes through. The clock is a module
-attribute so tests can monkeypatch `nuncio.sources.openobserve._clock`.
+destination template omits the start time, the idempotency key falls back to
+an ingest-time minute-bucket rather than a hardcoded constant. A constant
+would map every firing of the same alert+stream to ONE key forever -- since
+`store.persist` is INSERT OR IGNORE, every firing after the first would be
+silently dropped. The minute bucket still dedupes tight retries within the
+same minute while letting distinct firings in different minutes through. The
+clock is a module attribute so tests can monkeypatch
+`nuncio.sources.openobserve._clock`.
 """
 import json
 import time
 
-from nuncio.model import ParsedAlert, normalize_severity
+from nuncio.model import ParsedAlert, is_unexpanded_placeholder, normalize_severity
 from nuncio.sources import SourceAdapter, register
 
 _clock = time.time  # overridable for tests
+
+_RESOLVED = frozenset({"resolved", "ok", "recovered"})
+_ROWS_MAX_LINES = 10
+_ROWS_MAX_LINE = 300
+_ROWS_MAX_BLOCK = 3000
 
 
 def _first(payload, *keys, default=""):
     for k in keys:
         v = payload.get(k)
-        if v:
+        if v and not is_unexpanded_placeholder(v):
             return v
     return default
+
+
+def _first_scalar(payload, *keys):
+    """First alias holding a usable scalar (a number such as 0 counts),
+    skipping empty strings and unexpanded placeholders. None if none."""
+    for k in keys:
+        v = payload.get(k)
+        if v is None or isinstance(v, (bool, dict, list, tuple)):
+            continue
+        if isinstance(v, str) and (not v.strip() or is_unexpanded_placeholder(v)):
+            continue
+        return v
+    return None
 
 
 def _stringify(value):
@@ -96,6 +120,61 @@ def _render_rows(value):
     return _stringify(value)
 
 
+def _strip_controls(text):
+    """Drop C0 control characters (and DEL) except tab."""
+    return "".join(c for c in text if c == "\t" or (ord(c) >= 32 and ord(c) != 127))
+
+
+def _rows_block(details):
+    """Bounded `rows:` text block for the delivered message: at most
+    _ROWS_MAX_LINES non-blank lines of at most _ROWS_MAX_LINE chars, the
+    block capped at _ROWS_MAX_BLOCK, plus a "more rows" marker. Control
+    characters are stripped. Returns "" when there is nothing to show."""
+    lines = [_strip_controls(l).rstrip() for l in str(details).splitlines()]
+    lines = [l for l in lines if l.strip()]
+    if not lines:
+        return ""
+    shown = [l if len(l) <= _ROWS_MAX_LINE else l[:_ROWS_MAX_LINE - 1] + "…"
+             for l in lines[:_ROWS_MAX_LINES]]
+    block = "\n".join(shown)[:_ROWS_MAX_BLOCK]
+    extra = len(lines) - _ROWS_MAX_LINES
+    if extra > 0:
+        block += f"\n…[{extra} more rows]"
+    return "rows:\n" + block
+
+
+def _distinct(payload, *keys):
+    """Distinct usable values for a unit/host field: a comma-separated string
+    (or a JSON list) is split, stripped, de-duplicated in order, with empties
+    and unexpanded placeholders dropped. The first alias that yields any
+    value wins."""
+    for k in keys:
+        v = payload.get(k)
+        if v is None or isinstance(v, dict):
+            continue
+        parts = v if isinstance(v, (list, tuple)) else [v]
+        items = []
+        for part in parts:
+            for piece in _stringify(part).split(","):
+                piece = piece.strip()
+                if piece and not is_unexpanded_placeholder(piece) and piece not in items:
+                    items.append(piece)
+        if items:
+            return items
+    return []
+
+
+def _links(payload):
+    out = []
+    for k in ("url", "alert_url", "link"):
+        v = payload.get(k)
+        if isinstance(v, str) and not is_unexpanded_placeholder(v):
+            v = v.strip()
+            if v.lower().startswith(("http://", "https://")) and v not in out:
+                out.append(v)
+    return " · ".join(out)
+
+
 @register
 class OpenObserve(SourceAdapter):
     name = "openobserve"
@@ -105,62 +184,90 @@ class OpenObserve(SourceAdapter):
             raise ValueError("openobserve payload must be a JSON object")
         alert_name = _first(payload, "alert_name", "alertName", "alert", default="-")
         stream = _first(payload, "stream", "stream_name", "streamName", default="-")
-        start_time = _first(payload, "start_time", "startTime", default="")
+        start_time = _first(payload, "start_time", "alert_start_time", "startTime", default="")
+        status = str(_first(payload, "status", "alert_status", default="")).strip().lower()
+        resolved = status in _RESOLVED
         severity = _first(payload, "severity", "alert_severity", default="warning")
-        message = _first(payload, "message", "alert_desc", "description", default="")
-        # Phase 3.6: stop defaulting host to org/stream -- every O2 alert on
-        # the same org/stream would otherwise fabricate a shared "same host"
-        # identity among ALL O2 alerts (the same class of bug as the "-"
-        # wildcard, just a different literal). The stream still rides in
-        # `raw_text`/`key`; a real per-alert host, when the destination
-        # template supplies one, is picked up above.
-        host = _first(payload, "host", "instance", default="-")
+        message = _first(payload, "message", "alert_description", "description",
+                         "alert_desc", default="")
+        units = _distinct(payload, "unit", "container", "container_name")
+        hosts = _distinct(payload, "host", "instance", "hostname")
+        # No fabricated host (org/stream would give every O2 alert one shared
+        # "same host" identity); "-" unless the template supplies a real one.
+        host = hosts[0] if len(hosts) == 1 else "-"
         alert = {
-            "host": host, "service": alert_name, "state": "firing",
-            "severity": normalize_severity(severity),
+            "host": host, "service": alert_name,
+            "state": "resolved" if resolved else "firing",
+            "severity": "ok" if resolved else normalize_severity(severity),
             "output": message, "timestamp": start_time, "source": self.name,
+            # `service` is the RULE name, not a workload.
+            "service_role": "rule",
         }
         # O2's destination template is user-defined JSON -- coerce
         # defensively (see SourceAdapter._coerce_str_fields).
         self._coerce_str_fields(alert)
-        # Phase 3: fold in the canonical "extra" keys (details/value/
-        # check_command) from O2's richest optional template fields --
-        # the matched log rows, the firing condition/threshold, and the
-        # SQL/query -- rendered/capped by nuncio.prompt._alert_block, never
-        # here. All three are OPTIONAL and set only when non-empty; must
-        # not touch host/service/state/output/timestamp above or the `key`/
-        # `raw_text` below (see module docstring).
+        end_time = _first(payload, "end_time", "alert_end_time", "endTime", default="")
+        if end_time:
+            alert["end_time"] = _stringify(end_time)
+        # Canonical "extra" keys, rendered/capped by nuncio.prompt._alert_block.
         rows = _first(payload, "rows", "result", "records", default=None)
-        if rows:
-            alert["details"] = _render_rows(rows)
-        condition = _first(payload, "condition", "threshold", "trigger", default=None)
-        if condition:
-            alert["value"] = _stringify(condition)
+        details = _render_rows(rows) if rows else ""
+        if details:
+            alert["details"] = details
+        # `value` is the OBSERVED value only; the condition is `threshold`.
+        value = ""
+        agg = _first_scalar(payload, "agg_value", "alert_agg_value")
+        if agg is not None:
+            value = f"value={_stringify(agg)}"
+        else:
+            count = _first_scalar(payload, "count", "alert_count")
+            if count is not None:
+                value = f"count={_stringify(count)}"
+        if value:
+            alert["value"] = value
+        threshold = _first(payload, "condition", "trigger", "threshold", default=None)
+        if threshold:
+            threshold = _stringify(threshold)
+        else:
+            op = _first_scalar(payload, "alert_operator")
+            thr = _first_scalar(payload, "alert_threshold")
+            threshold = " ".join(_stringify(x) for x in (op, thr) if x is not None)
+        if threshold:
+            alert["threshold"] = threshold
         query = _first(payload, "query", "sql", "vrl", default=None)
         if query:
             alert["check_command"] = _stringify(query)
-        # Phase 4.1: optional unit/container template field -- the real
-        # docker container / log-stream name, when the template supplies
-        # one, so resolve_unit/resolve_unit_strict stop falling back to the
-        # alert's own name. OPTIONAL and set only when non-empty; string-
-        # coerced defensively like the other user-templated extras above.
-        unit = _first(payload, "unit", "container", "container_name", default=None)
-        if unit:
-            alert["unit"] = _stringify(unit)
-        # Optional routing tier, when the destination template includes a
-        # top-level `tier` field. Validated at ingest.
-        if payload.get("tier") not in (None, ""):
-            alert["tier"] = _stringify(payload["tier"])
-        # start_time absent (destination template omitted it): fall back to
-        # an ingest-time minute-bucket, never a hardcoded constant -- see
-        # module docstring for why a constant here means silent loss.
+        if len(units) == 1:
+            alert["unit"] = units[0]
+        links = _links(payload)
+        if links:
+            alert["links"] = links
+        # Optional routing tier. Validated at ingest.
+        tier = _first_scalar(payload, "tier")
+        if tier is not None:
+            alert["tier"] = _stringify(tier)
+        # start_time absent: fall back to an ingest-time minute-bucket, never
+        # a hardcoded constant -- see module docstring for why.
         bucket = start_time or str(int(_clock() // 60))
         key = f"{self.name}:{alert_name}/{stream}/{bucket}"
-        raw = f"[{stream}] {alert_name} — {message or '(no message)'}"
+        if resolved:
+            key += "/resolved"  # never collides with the firing's store key
+            raw = f"[{stream}] {alert_name} resolved — {message or '(no message)'}"
+        else:
+            raw = f"[{stream}] {alert_name} — {message or '(no message)'}"
+        if value:
+            raw += f"\nobserved: {value}" + (f" (threshold {threshold})" if threshold else "")
+        if len(units) > 1:
+            raw += "\nunits: " + ", ".join(units)
+        if len(hosts) > 1:
+            raw += "\nhosts: " + ", ".join(hosts)
+        block = _rows_block(details) if details else ""
+        if block:
+            raw += "\n" + block
+        if links:
+            raw += f"\nlink: {links}"
         # `key` keeps the per-evaluation window start (store PK / idempotency /
         # display); `identity` is the bucket-free EPISODE identity the
-        # delivery-side repeat cooldown keys on. The window start is recomputed
-        # on every evaluation of one unresolved episode, so a key-based dedup
-        # can never collapse a repeat -- see App._maybe_cooldown.
+        # delivery-side repeat cooldown keys on (firing and resolve share it).
         return [ParsedAlert(key=key, alert=alert, raw_text=raw,
                             identity=f"{alert_name}/{stream}")]

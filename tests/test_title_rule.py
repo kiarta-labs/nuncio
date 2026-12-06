@@ -1,0 +1,104 @@
+"""Title rule for alerts whose `service` is a rule name (service_role=rule);
+every other title must stay byte-identical."""
+from nuncio.envelope import (
+    best_display_name, build_brief_title, format_metric, title_subject,
+)
+
+Y, G, B, OK = "\U0001f7e1", "\U0001f7e1", "\u2757", "\u2705"
+
+
+def rule(**kw):
+    a = {"service": "app-errors", "service_role": "rule", "host": "-", "severity": "warning"}
+    a.update(kw)
+    return a
+
+
+def title(alert, clause="", value="", threshold="", severity=None):
+    return build_brief_title(
+        severity or alert.get("severity", "warning"), alert.get("host", ""), alert["service"],
+        value=value, rule=True, subject=title_subject(alert), clause=clause, threshold=threshold)
+
+
+def test_unit_clause_and_count():
+    a = rule(unit="web_1")
+    assert title(a, clause="Reindex job failed three times", value="count=3") == \
+        f"{Y} web_1 \u2014 Reindex job failed three times \u00d73"
+
+
+def test_unit_without_clause_uses_rule_name():
+    assert title(rule(unit="web_1"), value="count=3") == f"{Y} web_1 \u2014 app-errors \u00d73"
+
+
+def test_no_subject_no_clause_is_rule_name():
+    assert title(rule()) == f"{Y} app-errors"
+
+
+def test_resolved_has_no_metric():
+    a = rule(unit="web_1", severity="ok")
+    assert title(a, value="count=3") == f"{OK} web_1 \u2014 app-errors"
+
+
+def test_host_is_subject_when_no_unit():
+    a = rule(host="host01")
+    assert title_subject(a) == "host01"
+    assert title(a) == f"{Y} host01 \u2014 app-errors"
+
+
+def test_clause_repeating_threshold_number_is_dropped():
+    a = rule(unit="web_1")
+    assert title(a, clause="More than 5 errors seen", threshold=">= 5", value="count=7") == \
+        f"{Y} web_1 \u2014 app-errors \u00d77"
+
+
+def test_clause_with_other_number_kept():
+    a = rule(unit="web_1")
+    assert "4 retries" in title(a, clause="Gave up after 4 retries", threshold=">= 5")
+
+
+def test_threshold_digit_inside_word_is_not_standalone():
+    a = rule(unit="web_1")
+    assert "web5" in title(a, clause="Pool web5 exhausted", threshold="> 5")
+
+
+def test_truncated_to_60():
+    t = title(rule(unit="web_1"), clause="x " * 80, value="count=3")
+    assert len(t) <= 60
+
+
+def test_count_14():
+    assert format_metric("count=14") == "\u00d714"
+    assert format_metric(" count = 14 ") == "\u00d714"
+    assert format_metric("value=87.5") == "87.5"
+    assert format_metric("87%") == "87%"
+
+
+def test_placeholder_unit_ignored():
+    a = rule(unit="{container_name}", host="host01")
+    assert title_subject(a) == "host01"
+    assert title_subject(rule(unit="{container_name}")) == ""
+
+
+def test_title_subject_non_rule_is_empty():
+    assert title_subject({"unit": "web_1", "host": "host01", "service": "x"}) == ""
+
+
+def test_control_characters_stripped_from_clause():
+    t = title(rule(unit="web_1"), clause="bad\x07 thing\x1b[0m")
+    assert "\x07" not in t and "\x1b" not in t
+
+
+def test_best_display_name_rule():
+    assert best_display_name(rule(unit="web_1", host="host01")) == "host01/web_1"
+    assert best_display_name(rule(unit="web_1")) == "web_1"
+    assert best_display_name(rule(host="host01")) == "host01/app-errors"
+    assert best_display_name(rule(unit="{x}", host="host01")) == "host01/app-errors"
+    # non-rule: unit is not consulted
+    assert best_display_name({"service": "svc", "unit": "u", "host": "host01"}) == "host01/svc"
+
+
+def test_non_rule_titles_byte_identical_to_legacy():
+    assert build_brief_title("warning", "web01", "disk usage high", value="87%") == \
+        "\U0001f7e1 web01 \u2014 disk usage 87%"
+    assert build_brief_title("ok", "", "db-primary", value="12") == "\u2705 db-primary"
+    assert build_brief_title("critical", "", "", entity="host01/db",
+                             summary="Interface down. more") == "\u2757 host01/db"

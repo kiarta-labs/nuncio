@@ -52,13 +52,13 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from nuncio import __version__, sources
+from nuncio import __version__, ingest_fallback, sources
 from nuncio.clients import CollectorHealth
 from nuncio.deadline import Deadline
 from nuncio.fingerprint import fingerprint
 from nuncio.canary import Canary
 from nuncio.model import categorize, normalize_tier, real_host
-from nuncio.redactor import redact
+from nuncio.redactor import redact, structural_identifiers
 from nuncio.semantic import distribution as _semantic_distribution
 from nuncio.store import SHORT_CODE_ALPHABET, SHORT_CODE_FIRST, SHORT_CODE_LEN
 from nuncio.web import dashboard
@@ -93,6 +93,10 @@ class Metrics:
         self.duplicates_avoided = 0
         self.queue_depth = 0
         self.by_source = {}  # source name -> ingested count (transparency, GET /sources)
+        # Bodies that no adapter could shape, delivered raw: (source, reason)
+        # -> count; and bodies only a lenient JSON decode could read.
+        self.ingest_malformed = {}
+        self.ingest_lenient = 0
         # Batch C: assist-plane (nuncio.assist.AssistTrack) counters.
         self.assist_attempted = 0
         self.assist_ok = 0
@@ -179,6 +183,7 @@ class Metrics:
             lines = [
                 f"nuncio_ingested_total {self.ingested}",
                 f"nuncio_duplicates_dropped_total {self.duplicates}",
+                f"nuncio_ingest_lenient_json_total {self.ingest_lenient}",
                 f"nuncio_recovered_total {self.recovered}",
                 f"nuncio_duplicates_avoided_total {self.duplicates_avoided}",
                 f"nuncio_queue_depth {self.queue_depth}",
@@ -187,6 +192,8 @@ class Metrics:
                 lines.append(f'nuncio_delivered_total{{outcome="{outcome}"}} {n}')
             for stage, n in self.failures.items():
                 lines.append(f'nuncio_failures_total{{stage="{stage}"}} {n}')
+            for (src, reason), n in sorted(self.ingest_malformed.items()):
+                lines.append(f'nuncio_ingest_malformed_total{{source="{src}",reason="{reason}"}} {n}')
             for src, n in self.by_source.items():
                 lines.append(f'nuncio_ingested_by_source_total{{source="{src}"}} {n}')
             lines.append(f"nuncio_assist_attempted_total {self.assist_attempted}")
@@ -429,26 +436,78 @@ class App:
         )
         return source_tier
 
-    def ingest(self, source_name, payload, headers=None, default_severity=None, default_tier=None):
+    @staticmethod
+    def _body_text_of(payload, body_text):
+        """The text a non-conforming body is keyed and excerpted from: the
+        decoded wire text when the HTTP layer supplied it, else a stable
+        rendering of the already-parsed payload (direct callers)."""
+        if isinstance(body_text, str):
+            return body_text
+        try:
+            return json.dumps(payload, sort_keys=True, default=str)
+        except Exception:
+            return repr(payload)
+
+    def ingest(self, source_name, payload, headers=None, default_severity=None,
+               default_tier=None, body_text=None):
         """persist-before-ACK, once per ParsedAlert the adapter produces.
         Returns an HTTP status code:
-        200 = persisted (ACK; includes duplicates and 0-alert batches), 400 =
-        permanently unparseable (do not retry), 404 = unknown source, 500 =
-        persist failed for at least one alert (RETRY -- the store couldn't
-        fsync)."""
+        200 = persisted (ACK; includes duplicates, 0-alert batches and bodies
+        the adapter could not shape, which are delivered as a raw
+        `[UNPARSEABLE]` alert), 400 is never returned here, 404 = unknown
+        source, 500 = persist failed for at least one alert (RETRY -- the
+        store couldn't fsync).
+
+        A payload that is not a JSON object, or that its adapter rejects, is
+        never dropped: it takes the malformed path (`ingest_malformed`).
+        `body_text` is the decoded wire text when the caller has it."""
         headers = headers or {}
-        if not isinstance(payload, dict):
-            return 400
-        adapter = sources.get(source_name)
+        adapter = sources.get(source_name) if isinstance(source_name, str) else None
         if adapter is None:
             return 404
+        if not isinstance(payload, dict):
+            return self.ingest_malformed(source_name, self._body_text_of(payload, body_text),
+                                         "not_object", headers, default_severity, default_tier)
         try:
             parsed = adapter.parse(payload, headers)
         except Exception:
             self.metrics.inc("failures", "parse")
-            return 400
+            return self.ingest_malformed(source_name, self._body_text_of(payload, body_text),
+                                         "adapter", headers, default_severity, default_tier)
         if not parsed:
             return 200  # legitimate 0-alert batch -- nothing to persist, nothing lost
+        return self._ingest_parsed(source_name, parsed, default_severity, default_tier)
+
+    def ingest_malformed(self, source_name, body_text, reason, headers=None,
+                         default_severity=None, default_tier=None):
+        """Deliver a body no adapter could shape as a raw alert instead of
+        refusing it (never lost). Returns 200 when persisted (duplicates
+        included), 500 when the store failed, 404 for an unregistered source.
+        The alert skips enrichment (no LLM spend) but still takes tiers,
+        channels and the short link. Never raises."""
+        try:
+            if not isinstance(source_name, str) or sources.get(source_name) is None:
+                return 404
+            self.metrics.inc("ingest_malformed", (source_name, reason))
+            try:
+                pa = ingest_fallback.malformed_parsed_alert(
+                    source_name, body_text, reason, self.wall_clock())
+            except Exception:
+                log.warning("malformed alert build failed", exc_info=True)
+                pa = ingest_fallback.minimal_parsed_alert(
+                    source_name, body_text, reason, self.wall_clock())
+            return self._ingest_parsed(source_name, [pa], default_severity, default_tier,
+                                       mode_override="bypass")
+        except Exception:
+            log.warning("malformed ingest failed", exc_info=True)
+            self.metrics.inc("failures", "persist")
+            return 500
+
+    def _ingest_parsed(self, source_name, parsed, default_severity, default_tier,
+                       mode_override=None):
+        """Persist and queue already-parsed alerts. `mode_override` only
+        changes the processing mode that rides the queue tuple; digest and
+        fan-out are still evaluated with the engine's normal mode."""
         # `?severity=<critical|warning|info|ok>` ingest-URL default (Phase 5.1):
         # a config-supplied fallback for dumb webhooks that cannot add fields
         # of their own (watchtower's fixed shoutrrr JSON body, cifs-monitor's
@@ -471,13 +530,28 @@ class App:
                 # Replaced (not just defaulted) so downstream readers only
                 # ever see a validated tier or "".
                 pa.alert["tier"] = self._resolve_tier(pa.alert, default_tier)
+                # The episode identity rides the alert so a recovery can
+                # find its firing's delivery even when other fields differ.
+                if getattr(pa, "identity", ""):
+                    pa.alert["episode"] = pa.identity
         status = 200
         for pa in parsed:
+            # The alert's own structural identifiers are spared from the
+            # entropy backstop only; a bug computing them degrades to full
+            # redaction, never to an unredacted row.
             try:
-                raw = redact(pa.raw_text)[0]  # no secret at rest / in the queued raw
+                spare = structural_identifiers(pa.alert) or None
+            except Exception:
+                spare = None
+            try:
+                try:
+                    raw = redact(pa.raw_text, spare=spare)[0]  # no secret at rest / in the queued raw
+                except Exception:
+                    raw = redact(pa.raw_text)[0]
             except Exception:
                 raw = pa.raw_text
-            mode = getattr(self.engine, "mode", "enriched")
+            eval_mode = getattr(self.engine, "mode", "enriched")
+            mode = eval_mode
             # The alert's OWN metadata, recorded here (not later by the
             # engine) so even a load-shed row the engine never sees still
             # shows up correctly on the dashboard's by-source/by-category/
@@ -507,7 +581,7 @@ class App:
             except Exception:
                 fp = None
             try:
-                newly = self.store.persist(pa.key, raw, mode=mode, source=source_name,
+                newly = self.store.persist(pa.key, raw, mode=eval_mode, source=source_name,
                                             category=category, severity=severity,
                                             fingerprint=fp, host=host,
                                             service=service, tier=tier,
@@ -529,7 +603,8 @@ class App:
             # terminally marked, but never queued -- no LLM spend, no page.
             # Here (before the storm bump) so a suppressed repeat is not
             # counted as ingest pressure either. Fail-OPEN.
-            if self._maybe_cooldown(source_name, pa.key, getattr(pa, "identity", "")):
+            if self._maybe_cooldown(source_name, pa.key, getattr(pa, "identity", ""),
+                                    severity):
                 continue
             # C4: record this ingest against the storm rate tracker (after
             # the duplicate gate -- only genuinely-new alerts count).
@@ -542,7 +617,7 @@ class App:
             # queued for its own enrichment. The FIRST notice of a window
             # always takes the normal path below (fail-open). Criticals and
             # warnings never digest -- only quiet severities coalesce.
-            if self._maybe_digest(source_name, pa.key, raw, mode, severity,
+            if self._maybe_digest(source_name, pa.key, raw, eval_mode, severity,
                                   host, tier=tier or ""):
                 continue
             # Fan-out digest: one rule alerting across many objects folds to
@@ -550,7 +625,7 @@ class App:
             # below) plus one summary per window. Runs AFTER the generic
             # digest (which already returned False when it did not fold), so
             # the two layers never double-hold one alert.
-            if self._maybe_fanout(source_name, pa, pa.key, raw, mode, severity,
+            if self._maybe_fanout(source_name, pa, pa.key, raw, eval_mode, severity,
                                   host, service):
                 continue
             # BLOCKER 1 (Phase B): `depth` is captured HERE, at ingest, and
@@ -589,6 +664,7 @@ class App:
             raw_full = pa.raw_text if (trusted and isinstance(pa.raw_text, str)) else None
             provider_at_ingest = getattr(self.engine, "provider_id", None) if trusted else None
             deadline = Deadline(self.full_budget_s if depth == "full" else self.budget_s, clock=self.clock)
+            mode = mode_override or eval_mode
             try:
                 # `mode` rides the queue tuple (not re-read from self.engine.mode
                 # by the worker) so a live settings-screen mode flip mid-flight
@@ -637,7 +713,7 @@ class App:
         identity = (identity or "").strip()
         return f"{source_name}:{identity}" if identity else None
 
-    def _maybe_cooldown(self, source_name, key, identity):
+    def _maybe_cooldown(self, source_name, key, identity, severity=None):
         """Repeat-cooldown decision for ONE freshly-persisted alert. Returns
         True when the alert was suppressed (status now
         delivered_suppressed_cooldown -- the caller must NOT queue it), False
@@ -652,19 +728,34 @@ class App:
         Fail-OPEN by construction: a cooldown that cannot read its own clock
         must never delay or drop an alert -- the never-lose invariant outranks
         the cooldown (same rule as Engine._flap_decision). `exclude_key=key`
-        because this row is already persisted."""
+        because this row is already persisted.
+
+        A recovery is never suppressed (`severity == "ok"`), and a firing that
+        follows a delivered recovery is let through -- but only while fewer
+        than two firings of that identity were delivered inside the window, so
+        a flapping rule is still bounded."""
         try:
             window = self.cooldown_s or 0
             if not (window > 0):
+                return False
+            if severity == "ok":
                 return False
             ckey = self._cooldown_key(source_name, identity)
             if not ckey:
                 return False
             # Store wall clock only -- App.clock is monotonic and comparing it
             # to created_at would silently no-op the feature.
-            last = self.store.cooldown_last(ckey, exclude_key=key)
-            if last is None or (self.wall_clock() - last) >= window:
+            entry = self.store.cooldown_last_entry(ckey, exclude_key=key)
+            if entry is None:
                 return False
+            last, last_severity = entry
+            now = self.wall_clock()
+            if last is None or (now - last) >= window:
+                return False
+            if last_severity == "ok":
+                firing, _ok = self.store.cooldown_counts(ckey, now - window, exclude_key=key)
+                if firing < 2:
+                    return False
             held = self.store.mark_suppressed_cooldown(key)
             if not held:
                 # CAS lost -- the row already moved on (worker/maintenance won
@@ -1300,15 +1391,27 @@ def _handler_factory(app):
                 if length <= 0 or length > 1_000_000:  # bound the body
                     self._send(400, b"bad request")
                     return
-                payload = json.loads(self.rfile.read(length).decode())
+                body = self.rfile.read(length)
+                if len(body) < length:  # short read: the sender hung up early
+                    self._send(400, b"bad request")
+                    return
             except Exception:
                 self._send(400, b"bad request")
                 return
-            if path.startswith("/ingest/"):
-                source_name = path[len("/ingest/"):]
+            slug = path[len("/ingest/"):] if path.startswith("/ingest/") else None
+            if slug is not None and sources.get(slug) is None:
+                self._send(404, b"unknown source")
+                return
+            payload, lenient = ingest_fallback.lenient_loads(body)
+            body_text = body.decode("utf-8", "replace")
+            if slug is not None:
+                source_name = slug
             else:
                 source_name = (payload.get("source") if isinstance(payload, dict) else None) \
                     or app.default_source
+                if not isinstance(source_name, str):
+                    self._send(404, b"unknown source")
+                    return
             # `?severity=` -- see App.ingest's docstring/comment for the
             # scoped, payload-wins precedence; unrecognized values are
             # deliberately NOT validated here, only in App.ingest, so this
@@ -1316,9 +1419,16 @@ def _handler_factory(app):
             severity_param = parse_qs(split.query).get("severity", [None])[0]
             tier_param = parse_qs(split.query).get("tier", [None])[0]
             try:
-                status = app.ingest(source_name, payload, dict(self.headers),
-                                     default_severity=severity_param,
-                                     default_tier=tier_param)
+                if payload is None:
+                    status = app.ingest_malformed(source_name, body_text, "json",
+                                                  dict(self.headers), severity_param,
+                                                  tier_param)
+                else:
+                    if lenient:
+                        app.metrics.inc("ingest_lenient")
+                    status = app.ingest(source_name, payload, dict(self.headers),
+                                         default_severity=severity_param,
+                                         default_tier=tier_param, body_text=body_text)
             except Exception:
                 status = 500
             if status == 200:

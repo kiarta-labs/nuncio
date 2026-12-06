@@ -329,6 +329,10 @@ class OpenObserveClient:
         return f"({self._unit_field} IS NULL OR {self._unit_field} NOT IN ({vals}))"
 
     def _query(self, host, unit, window_s, timeout=None):
+        if not host and not unit:
+            # Nothing to filter on: an unfiltered query would return the
+            # whole stream's newest lines, which is evidence about nothing.
+            return []
         now_us = int(time.time() * 1_000_000)
         start_us = now_us - int(max(0, window_s) * 1_000_000)
         use_unit_field = bool(self._unit_field and unit)

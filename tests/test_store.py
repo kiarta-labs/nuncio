@@ -729,3 +729,46 @@ def test_legacy_delivered_raw_pending_enrich_row_is_purged_like_other_delivered_
     assert removed == 1
     assert s.get_status("k1") is None
     s.close()
+
+
+# --- cooldown_last_entry / cooldown_counts ------------------------------------
+
+def _clocked(tmp_path):
+    now = [1000.0]
+    return Store(str(tmp_path / "cd.db"), clock=lambda: now[0]), now
+
+
+def test_cooldown_last_entry_returns_newest_non_suppressed_with_severity(tmp_path):
+    s, now = _clocked(tmp_path)
+    try:
+        assert s.cooldown_last_entry("c") is None
+        s.persist("k1", "p", severity="warning", cooldown_key="c")
+        now[0] += 10
+        s.persist("k2", "p", severity="ok", cooldown_key="c")
+        now[0] += 10
+        s.persist("k3", "p", severity="warning", cooldown_key="c")
+        s.mark_suppressed_cooldown("k3")
+        assert s.cooldown_last_entry("c") == (1010.0, "ok")
+        assert s.cooldown_last_entry("c", exclude_key="k2") == (1000.0, "warning")
+        assert s.cooldown_last("c") == 1010.0  # the original is unchanged
+        assert s.cooldown_last_entry("other") is None
+    finally:
+        s.close()
+
+
+def test_cooldown_counts_split_firing_and_ok_inside_the_window(tmp_path):
+    s, now = _clocked(tmp_path)
+    try:
+        s.persist("a", "p", severity="critical", cooldown_key="c")
+        now[0] += 100
+        s.persist("b", "p", severity="ok", cooldown_key="c")
+        now[0] += 100
+        s.persist("c1", "p", severity=None, cooldown_key="c")
+        s.persist("d", "p", severity="warning", cooldown_key="c")
+        s.mark_suppressed_cooldown("d")
+        assert s.cooldown_counts("c", 0) == (2, 1)
+        assert s.cooldown_counts("c", 1150) == (1, 0)
+        assert s.cooldown_counts("c", 0, exclude_key="a") == (1, 1)
+        assert s.cooldown_counts("none", 0) == (0, 0)
+    finally:
+        s.close()

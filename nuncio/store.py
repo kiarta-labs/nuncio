@@ -578,6 +578,36 @@ class Store:
             row = self._conn.execute(sql, params).fetchone()
         return row[0] if row and row[0] is not None else None
 
+    def cooldown_last_entry(self, cooldown_key, exclude_key=None):
+        """(created_at, severity) of the NEWEST non-suppressed cell sharing
+        `cooldown_key`, or None. Same selection as `cooldown_last`, plus the
+        row's severity so the cooldown can tell a recovery from a firing."""
+        sql = ("SELECT created_at, severity FROM alerts "
+               "WHERE cooldown_key = ? AND status <> 'delivered_suppressed_cooldown'")
+        params = [cooldown_key]
+        if exclude_key is not None:
+            sql += " AND key <> ?"
+            params.append(exclude_key)
+        sql += " ORDER BY created_at DESC, seq DESC LIMIT 1"
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def cooldown_counts(self, cooldown_key, since, exclude_key=None):
+        """(firing, ok) counts of non-suppressed cells sharing `cooldown_key`
+        created at or after `since`: the flap bound for the repeat cooldown."""
+        sql = ("SELECT SUM(CASE WHEN COALESCE(severity,'') <> 'ok' THEN 1 ELSE 0 END), "
+               "SUM(CASE WHEN severity = 'ok' THEN 1 ELSE 0 END) FROM alerts "
+               "WHERE cooldown_key = ? AND created_at >= ? "
+               "AND status <> 'delivered_suppressed_cooldown'")
+        params = [cooldown_key, since]
+        if exclude_key is not None:
+            sql += " AND key <> ?"
+            params.append(exclude_key)
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+        return (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
+
     def claim_assist(self, key):
         """Atomic CAS claim of `key` for the assist worker, moving
         `assist_status` to `'in_flight'` -- but ONLY if it is still

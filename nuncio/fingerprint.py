@@ -32,6 +32,8 @@ to `""` and `fingerprint()` degrades to `None`.
 import hashlib
 import re
 
+from nuncio.model import real_host
+
 _ISO_TS_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b", re.I)
 _RFC_TS_RE = re.compile(
@@ -78,7 +80,15 @@ def fingerprint(alert) -> "str | None":
         sig = signature(alert)
         if not sig:
             return None
-        basis = f"{alert.get('source', '') or ''}|{alert.get('host', '') or ''}|{sig}"
+        source = alert.get('source', '') or ''
+        host = alert.get('host', '') or ''
+        service = alert.get('service')
+        if real_host(host) is None and service:
+            # No real host to anchor on: distinct services must not share one
+            # recurrence identity.
+            basis = f"{source}|{host}|svc={service}|{sig}"
+        else:
+            basis = f"{source}|{host}|{sig}"
         return hashlib.sha1(basis.encode("utf-8", errors="ignore")).hexdigest()[:16]
     except Exception:
         return None

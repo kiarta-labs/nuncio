@@ -168,3 +168,71 @@ def test_raw_fallback_uses_next_line_when_first_is_a_pure_echo(store):
     env = d.sent[0]
     assert env.summary == "Services vanished: 1"
     assert env.brief_md.splitlines() == ["_enrichment unavailable_", "Services vanished: 1"]
+
+
+# --- rule-role title (service is a rule name) ---
+
+import json as _json
+
+
+def _rule_alert(**kw):
+    a = {"host": "-", "service": "app-errors", "service_role": "rule", "unit": "web_1",
+         "state": "firing", "severity": "warning", "output": "errors seen", "source": "openobserve",
+         "value": "count=3", "threshold": ">= 5", "category": "container", "tier": "p1m",
+         "episode": "app-errors/syslog"}
+    a.update(kw)
+    return a
+
+
+def _structured(conf):
+    return _json.dumps({"issue": "Reindex job failed three times.", "likely_cause": "a full queue",
+                        "correlation": None, "checks": ["inspect the queue"], "confidence": conf})
+
+
+class _StructLLM(LLM):
+    def enrich(self, messages, max_tokens=400, response_format=None, timeout=None):
+        return self.text, {"prompt_tokens": 1, "completion_tokens": 1}
+
+
+def _run_rule(store, conf, **kw):
+    eng, d = make(store, _StructLLM(_structured(conf)))
+    alert = _rule_alert(**kw)
+    key = "openobserve:app-errors/syslog/1"
+    persist(store, key, alert, "raw")
+    assert eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock())) == "enriched"
+    return d.sent[0]
+
+
+def test_rule_title_clause_when_confident(store):
+    env = _run_rule(store, 0.9)
+    assert env.brief_title == "\U0001f7e1 web_1 \u2014 Reindex job failed three times \u00d73"
+    assert env.episode == "app-errors/syslog"
+
+
+def test_rule_title_no_clause_when_unsure(store):
+    env = _run_rule(store, 0.3)
+    assert env.brief_title == "\U0001f7e1 web_1 \u2014 app-errors \u00d73"
+
+
+def test_rule_title_no_clause_on_recovery(store):
+    env = _run_rule(store, 0.9, severity="ok", state="resolved")
+    assert env.brief_title == "\u2705 web_1 \u2014 app-errors"
+
+
+def test_raw_path_uses_rule_title_without_clause(store):
+    eng, d = make(store, LLM(error=RuntimeError("down")))
+    alert = _rule_alert()
+    key = "openobserve:app-errors/syslog/2"
+    persist(store, key, alert, "raw")
+    assert eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock())) == "raw"
+    assert d.sent[0].brief_title == "\U0001f7e1 web_1 \u2014 app-errors"
+    assert d.sent[0].episode == "app-errors/syslog"
+
+
+def test_non_rule_alert_title_unchanged_with_confidence(store):
+    eng, d = make(store, _StructLLM(_structured(0.9)))
+    key = "grafana:abc/firing/9"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
+    assert d.sent[0].episode == ""

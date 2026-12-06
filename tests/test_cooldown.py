@@ -227,7 +227,7 @@ def test_the_gate_fails_open_when_the_clock_lookup_explodes(tmp_path, monkeypatc
         def boom(*a, **k):
             raise RuntimeError("store gone")
 
-        monkeypatch.setattr(app.store, "cooldown_last", boom)
+        monkeypatch.setattr(app.store, "cooldown_last_entry", boom)
         assert app.ingest("openobserve", o2_payload("W2")) == 200
         assert app.q.qsize() == 2          # delivered, never dropped
         assert app.metrics.suppressed_cooldown == 0
@@ -373,3 +373,94 @@ def test_cooldown_key_column_migrates_additively_on_a_legacy_db(tmp_path):
         assert s.cooldown_last("anything") is None
     finally:
         s.close()
+
+
+# --- recoveries are never eaten by the cooldown -----------------------------
+
+def o2_status(start_time, status, severity="warning"):
+    p = o2_payload(start_time)
+    p["status"] = status
+    p["severity"] = severity
+    return p
+
+
+def test_firing_then_recovery_after_five_minutes_both_queue(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("W1", "firing"))
+        now[0] += 300.0
+        app.ingest("openobserve", o2_status("W1", "resolved"))
+        assert app.q.qsize() == 2
+        assert app.metrics.suppressed_cooldown == 0
+    finally:
+        app.store.close()
+
+
+def test_firing_recovery_firing_inside_window_all_queue(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("W1", "firing"))
+        now[0] += 60.0
+        app.ingest("openobserve", o2_status("W1", "resolved"))
+        now[0] += 60.0
+        app.ingest("openobserve", o2_status("W2", "firing"))
+        assert app.q.qsize() == 3
+    finally:
+        app.store.close()
+
+
+def test_firing_firing_second_is_suppressed(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("W1", "firing"))
+        now[0] += 60.0
+        app.ingest("openobserve", o2_status("W2", "firing"))
+        assert app.q.qsize() == 1
+        assert app.metrics.suppressed_cooldown == 1
+    finally:
+        app.store.close()
+
+
+def test_recovery_recovery_both_queue(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("W1", "resolved"))
+        now[0] += 60.0
+        app.ingest("openobserve", o2_status("W2", "resolved"))
+        assert app.q.qsize() == 2
+    finally:
+        app.store.close()
+
+
+def test_flap_bound_third_firing_suppressed_every_recovery_delivered(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        queued = []
+        for i in range(4):
+            now[0] += 10.0
+            app.ingest("openobserve", o2_status(f"F{i}", "firing"))
+            queued.append(app.q.qsize())
+            now[0] += 10.0
+            app.ingest("openobserve", o2_status(f"F{i}", "resolved"))
+            queued.append(app.q.qsize())
+        # F0 F0r F1 F1r deliver; F2 suppressed, F2r delivered; F3 suppressed, F3r delivered
+        assert queued == [1, 2, 3, 4, 4, 5, 5, 6]
+        assert app.metrics.suppressed_cooldown == 2
+    finally:
+        app.store.close()
+
+
+def test_a_raising_counts_lookup_delivers(tmp_path, monkeypatch):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("W1", "resolved"))
+        now[0] += 10.0
+
+        def boom(*a, **k):
+            raise RuntimeError("store gone")
+
+        monkeypatch.setattr(app.store, "cooldown_counts", boom)
+        assert app.ingest("openobserve", o2_status("W2", "firing")) == 200
+        assert app.q.qsize() == 2
+    finally:
+        app.store.close()

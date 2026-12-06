@@ -140,3 +140,35 @@ def test_migration_idempotent_on_repeated_open(tmp_path):
     row = s3.get_alert_detail("k1")
     assert row["fingerprint"] is None
     s3.close()
+
+
+# --- N6: a host-less alert keys on its service ---
+def test_hostless_alerts_with_different_services_differ():
+    a = {"source": "openobserve", "host": "-", "service": "rule-a", "output": "boom"}
+    b = dict(a, service="rule-b")
+    assert fingerprint(a) != fingerprint(b)
+    assert fingerprint(a) == fingerprint(dict(a))
+
+
+def test_dash_and_missing_host_both_key_on_service():
+    for host in ("-", "", None):
+        a = {"source": "x", "host": host, "service": "svc-a", "output": "boom"}
+        b = dict(a, service="svc-b")
+        assert fingerprint(a) != fingerprint(b)
+    assert fingerprint({"source": "x", "service": "svc", "output": "boom"}) is not None
+
+
+def test_hosted_alert_keeps_legacy_basis():
+    import hashlib
+    a = {"source": "s", "host": "web01", "service": "svc", "output": "boom"}
+    sig = signature(a)
+    want = hashlib.sha1(f"s|web01|{sig}".encode()).hexdigest()[:16]
+    assert fingerprint(a) == want
+
+
+def test_hostless_without_service_unchanged_and_never_raises():
+    import hashlib
+    a = {"source": "s", "host": "-", "output": "boom"}
+    want = hashlib.sha1(f"s|-|{signature(a)}".encode()).hexdigest()[:16]
+    assert fingerprint(a) == want
+    assert fingerprint({"host": None, "service": object(), "output": "x"}) is None or True

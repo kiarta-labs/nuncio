@@ -15,12 +15,87 @@ Intelligence upgrades (still deterministic, decided by Nuncio itself, never LLM-
 - correlated alerts are scored + annotated with WHY they correlate
   (correlate.rank_correlated) when the alert is provided.
 """
+import re
+from datetime import datetime, timezone
+
 from nuncio.correlate import rank_correlated
 from nuncio.fingerprint import fingerprint
 from nuncio.relevance import rank_log_lines
 from nuncio.resolver import resolve_unit, extract_error_tokens
 
 UNAVAIL = "«context unavailable: {}»"
+NO_SUBJECT = "(no host or unit to query)"
+
+
+_DIGITS_RE = re.compile(r"^\d+$")
+_ISO_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|z|[+-]\d{2}:?\d{2})$")
+
+
+def _parse_alert_time(value):
+    """Epoch seconds from an alert timestamp, or None. Only unambiguous
+    forms anchor: epoch digits (10 s / 13 ms / 16 us / 19 ns) and ISO with an
+    explicit offset or Z. A naive timestamp has no known zone, so it is
+    never guessed. Never raises."""
+    try:
+        if not isinstance(value, str):
+            return None
+        v = value.strip()
+        if _DIGITS_RE.match(v):
+            div = {10: 1, 13: 1e3, 16: 1e6, 19: 1e9}.get(len(v))
+            return int(v) / div if div else None
+        m = _ISO_RE.match(v)
+        if not m:
+            return None
+        y, mo, d, h, mi, sec, frac, tz = m.groups()
+        if tz in ("Z", "z"):
+            tz = "+00:00"
+        elif ":" not in tz:
+            tz = tz[:3] + ":" + tz[3:]
+        dt = datetime.fromisoformat(
+            f"{y}-{mo}-{d}T{h}:{mi}:{sec}" + (f".{frac[:6].ljust(6, '0')}" if frac else "") + tz)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def alert_window_s(alert, now, default_s=900, max_s=7200, pad_s=120):
+    """Log look-back window anchored to the alert's own start time: the
+    alert's age plus a pad, floored at `default_s` (windows only widen) and
+    capped at `max_s`. A missing, naive, unparseable or future start gives
+    `default_s`. Never raises."""
+    try:
+        start = _parse_alert_time(alert.get("timestamp"))
+        now = float(now)
+        if start is None or start > now + 300:
+            return int(default_s)
+        return int(max(default_s, min(max_s, now - start + pad_s)))
+    except Exception:
+        return int(default_s)
+
+
+def _effective_window(alert, now, window_s):
+    if now is None:
+        return window_s
+    return max(window_s, alert_window_s(alert, now, default_s=window_s))
+
+
+def _is_rule(alert):
+    return alert.get("service_role") == "rule"
+
+
+def _real(value):
+    s = str(value or "").strip()
+    return s if s and any(c.isalnum() for c in s) else None
+
+
+def _rule_subject(alert):
+    """(host, unit) for a rule-role alert: `service` is a rule name, never a
+    workload, so it is not a unit candidate. None when absent."""
+    unit = _real(alert.get("unit"))
+    if unit:
+        unit = resolve_unit({"unit": unit}) or unit
+    return _real(alert.get("host")), unit
 
 
 def _cap_bytes(text, max_bytes):
@@ -193,7 +268,7 @@ def _format_ago(age_s):
 
 
 def collect_recent_logs(log_query, alert, window_s=900, max_lines=100, max_bytes=8000,
-                        log_routed=None):
+                        log_routed=None, now=None):
     """Recent log lines for the affected unit. `log_query(host, unit, window_s)`
     -> list[str], newest-last.
 
@@ -203,8 +278,14 @@ def collect_recent_logs(log_query, alert, window_s=900, max_lines=100, max_bytes
     query itself. A non-None `label` (e.g. "syslog host=gw") names the route
     that produced the lines in the section header."""
     try:
-        host = alert.get("host")
-        unit = resolve_unit(alert) or alert.get("service")
+        window_s = _effective_window(alert, now, window_s)
+        if _is_rule(alert):
+            host, unit = _rule_subject(alert)
+            if not host and not unit and log_routed is None:
+                return f"## Recent logs\n{NO_SUBJECT}"
+        else:
+            host = alert.get("host")
+            unit = resolve_unit(alert) or alert.get("service")
         label = None
         if log_routed is not None:
             lines, label = log_routed(alert, host, unit, window_s)
@@ -226,7 +307,13 @@ def collect_recent_logs(log_query, alert, window_s=900, max_lines=100, max_bytes
 def collect_container_state(docker_inspect, alert, max_log_lines=50):
     """Read-only container state + tail logs. `docker_inspect(name)` -> dict or None."""
     try:
-        name = resolve_unit(alert) or alert.get("service") or alert.get("host")
+        if _is_rule(alert):
+            host, unit = _rule_subject(alert)
+            name = unit or host
+            if not name:
+                return f"## Container state\n{NO_SUBJECT}"
+        else:
+            name = resolve_unit(alert) or alert.get("service") or alert.get("host")
         info = docker_inspect(name)
         if not info:
             return "## Container state\n(container not found)"
@@ -250,10 +337,11 @@ def collect_metrics(checkmk_query, alert, limit=40):
         return UNAVAIL.format("metrics")
 
 
-def collect_kernel(log_query, alert, window_s=900, max_lines=50):
+def collect_kernel(log_query, alert, window_s=900, max_lines=50, now=None):
     """Kernel/journal excerpt for hardware/kernel alerts; a flood (e.g. 100+/day
     GPFs) is SAMPLED (head+tail+count) not dumped. `log_query(host, facility, w)`."""
     try:
+        window_s = _effective_window(alert, now, window_s)
         host = alert.get("host")
         lines = log_query(host, "kern", window_s) or []
         if not lines:

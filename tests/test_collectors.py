@@ -290,3 +290,55 @@ def test_history_wires_deps_through_to_rank_correlated():
     section = collect_history(s, "self", 1000.0, alert, back_edge_s=600, deps=deps)
     assert "upstream dependency of infisical" in section
     s.close()
+
+
+# --- N3: a rule name is not a workload ---
+
+def _rule(**kw):
+    a = {"host": "-", "service": "example-rule", "service_role": "rule", "state": "firing"}
+    a.update(kw)
+    return a
+
+
+def test_rule_role_without_host_or_unit_is_neutral_and_never_queries():
+    calls = []
+    out = collect_recent_logs(lambda h, u, w: calls.append((h, u)) or ["x"], _rule())
+    assert out == "## Recent logs\n(no host or unit to query)"
+    assert calls == []
+
+
+def test_rule_role_never_falls_back_to_service_as_unit():
+    calls = []
+    collect_recent_logs(lambda h, u, w: calls.append((h, u)) or [], _rule(host="host01"))
+    assert calls == [("host01", None)] or calls[0][1] is None
+
+
+def test_rule_role_with_unit_queries_the_unit():
+    calls = []
+    collect_recent_logs(lambda h, u, w: calls.append((h, u)) or ["l"], _rule(unit="web_1"))
+    assert calls and calls[0][1] == "web"  # resolve_unit strips the compose index
+
+
+def test_rule_role_with_routes_still_calls_log_routed():
+    calls = []
+
+    def routed(alert, host, unit, w):
+        calls.append((host, unit))
+        return ["routed line"], "syslog program=example-rule"
+
+    out = collect_recent_logs(lambda *a: [], _rule(), log_routed=routed)
+    assert calls and "routed line" in out
+
+
+def test_non_rule_service_still_falls_back():
+    calls = []
+    collect_recent_logs(lambda h, u, w: calls.append((h, u)) or [], {"host": "-", "service": "nginx"})
+    assert calls and calls[0][1] == "nginx"
+
+
+def test_container_state_rule_role_has_no_service_fallback():
+    seen = []
+    out = collect_container_state(lambda n: seen.append(n) or {"status": "x"}, _rule())
+    assert seen == [] and "no host or unit" in out
+    out = collect_container_state(lambda n: seen.append(n) or {"status": "up"}, _rule(unit="web_1"))
+    assert seen == ["web"]

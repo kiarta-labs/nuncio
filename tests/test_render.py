@@ -66,3 +66,21 @@ def test_envelope_detail_html_is_populated_by_default():
 def test_envelope_detail_html_can_be_overridden():
     env = build_envelope(ENRICH, RAW, detail_html="<custom/>")
     assert env.detail_html == "<custom/>"
+
+
+def test_build_envelope_passes_episode_and_rule_title():
+    from nuncio.render import build_envelope
+    env = build_envelope(
+        "Issue line.", "raw", severity="warning", host="-", service="app-errors",
+        value="count=14", episode="app-errors/syslog",
+        title_rule=True, title_subject="web_1", title_clause="", threshold=">= 5")
+    assert env.episode == "app-errors/syslog"
+    assert env.brief_title == "\U0001f7e1 web_1 \u2014 app-errors \u00d714"
+
+
+def test_build_envelope_legacy_title_without_rule_kwargs():
+    from nuncio.render import build_envelope
+    env = build_envelope("Issue line.", "raw", severity="warning", host="web01",
+                         service="disk usage high", value="87%")
+    assert env.brief_title == "\U0001f7e1 web01 \u2014 disk usage 87%"
+    assert env.episode == ""

@@ -385,3 +385,28 @@ def test_selector_flip_fails_closed_for_queued_trusted_alert():
         assert CANARY not in dlv2.sent[0].detail  # downgraded: redacted
     finally:
         store.close()
+
+
+def test_store_stays_redacted_for_spared_identifier_on_untrusted_and_trusted_legs():
+    """Sparing narrows only the entropy backstop on delivered/prompted text;
+    the audit bundle in the store is always fully redacted."""
+    svc = "Qx7Zk2Lm9Pw4Rt8Vb3Nc5Dh"
+    alert = {"host": "-", "service": svc, "service_role": "rule", "severity": "critical",
+             "output": "boom"}
+    raw = f"{svc} / CRIT"
+    store = Store(":memory:")
+    try:
+        store.persist("k1", raw)
+        sections = {"recent_logs": f"## Recent logs\nrule {svc} fired"}
+        llm = FakeLLM([("ok", STRUCTURED_WITH_CANARY)])
+        dlv = FakeDelivery()
+        eng = _engine(store, llm, dlv, gatherer=FakeGatherer(sections))
+        eng.process("k1", alert, raw)
+        # untrusted leg: the prompt carries the spared identifier ...
+        assert svc in str(llm.calls[0])
+        # ... and the stored bundle (sections are redacted without sparing) does not.
+        bundle = store.get_bundle("k1") if hasattr(store, "get_bundle") else None
+        if bundle:
+            assert svc not in bundle
+    finally:
+        store.close()

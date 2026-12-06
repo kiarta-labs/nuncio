@@ -199,6 +199,7 @@ class Dispatch:
                         display_tier=getattr(envelope, "display_tier", "") or envelope.tier,
                         group=envelope.group, link=envelope.link,
                         alert_id=envelope.alert_id,
+                        episode=getattr(envelope, "episode", "") or "",
                         subtitle=(envelope.brief_subtitle if verbosity == BRIEF
                                   else envelope.subtitle),
                     ))

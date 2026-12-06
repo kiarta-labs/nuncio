@@ -126,3 +126,22 @@ def test_ingest_to_engine_end_to_end_does_not_leak_nonstring_secret():
     combined = " ".join(m["content"] for m in llm.calls[0])
     assert "hunter2" not in combined
     store.close()
+
+
+def test_placeholder_host_and_service_are_absent():
+    a = Generic().parse({"host": "{hostname}", "service": "{svc}", "message": "m"}, {})[0].alert
+    assert a["host"] == "-"
+    assert a["service"] in (None, "None", "")
+    b = Generic().parse({"hostname": "web01", "host": "{host}", "message": "m"}, {})[0].alert
+    assert b["host"] == "web01"
+
+
+def test_url_and_link_map_to_links_http_only():
+    a = Generic().parse({"message": "m", "url": "https://x.example/a"}, {})[0].alert
+    assert a["links"] == "https://x.example/a"
+    b = Generic().parse({"message": "m", "link": "http://x.example/b"}, {})[0].alert
+    assert b["links"] == "http://x.example/b"
+    c = Generic().parse({"message": "m", "url": "javascript:alert(1)"}, {})[0].alert
+    assert "links" not in c
+    d = Generic().parse({"message": "m"}, {})[0].alert
+    assert "links" not in d

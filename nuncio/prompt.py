@@ -183,6 +183,7 @@ _EXTRA_FIELD_SPECS = (
     ("address", "address", 128, False),
     ("recurrence", "recurrence", 64, False),
     ("value", "value", 768, False),
+    ("threshold", "threshold", 256, False),
     ("links", "links", 512, False),
 )
 

@@ -77,7 +77,13 @@ def _cap_html(text, limit):
     return cut.rstrip() + "\u2026"
 
 
-def _episode_tag(source, host, service, fallback=""):
+def _episode_tag(source, host, service, fallback="", episode=""):
+    episode = _clean(episode)
+    if episode:
+        # An explicit episode identity (set at ingest) wins: a firing and its
+        # resolve share it even when their host/service fields differ.
+        basis = f"{_clean(source).lower()}|{episode.lower()}"
+        return "nuncio-" + hashlib.sha1(basis.encode("utf-8", "ignore")).hexdigest()[:16]
     basis = "|".join(_clean(v).lower() for v in (source, host, service))
     if not basis.strip("|"):
         basis = _clean(fallback) or "alert"
@@ -244,7 +250,8 @@ class Pushover(DeliveryAdapter):
         recovery = severity == "ok" or state in _RECOVERY_STATES
         tier = str(kw.get("tier") or "").strip().lower()
         alert_id = _clean(kw.get("alert_id"))
-        tag = _episode_tag(kw.get("source"), kw.get("host"), kw.get("service"), alert_id)
+        tag = _episode_tag(kw.get("source"), kw.get("host"), kw.get("service"), alert_id,
+                           episode=kw.get("episode"))
 
         # A resolve (or a re-fire) supersedes any receipt currently ringing.
         entry = self._peek(tag)

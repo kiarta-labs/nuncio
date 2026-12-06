@@ -129,3 +129,23 @@ def test_build_envelope_populates_all_three_brief_fields():
     assert env.brief_subtitle == ""
     assert env.brief_text.startswith("Likely: inadequate cooling under load.")
     assert "http" not in env.brief_text
+
+
+# --- `---` separator and the cause regex ---
+
+def test_brief_text_stops_at_separator():
+    text = ("Pool exhausted.\nLikely cause: a leak.\n\n---\n"
+            "General guidance (knowledge plane):\nLikely cause: something generic.\nNext: do generic things.")
+    out = build_brief_text_enriched(text, severity="critical")
+    assert out == "Likely: a leak."
+    assert "generic" not in out
+
+
+def test_brief_text_likely_causes_include_is_not_a_cause_line():
+    text = "Pool exhausted.\nLikely causes include a leak or load."
+    assert build_brief_text_enriched(text, severity="critical") == "Pool exhausted."
+
+
+def test_brief_text_likely_cause_colon():
+    assert build_brief_text_enriched("Issue.\nLikely cause: X", severity="critical") == "Likely: X."
+    assert build_brief_text_enriched("Issue.\nLikely caused by Y", severity="critical") == "Likely: Y."

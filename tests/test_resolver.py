@@ -165,3 +165,20 @@ def test_no_tokens_on_benign_output():
 def test_never_raises_on_garbage():
     assert extract_error_tokens({"output": None}) == []
     assert extract_error_tokens({}) == []
+
+
+# --- N3: rule-role service is not a unit ---
+def test_resolve_unit_rule_role_ignores_service():
+    assert resolve_unit({"service": "app-errors", "service_role": "rule"}) is None
+    assert resolve_unit({"service": "app-errors", "service_role": "rule", "host": "host01"}) == "host01"
+    assert resolve_unit({"service": "app-errors", "service_role": "rule", "unit": "vector"}) == "vector"
+
+
+def test_resolve_unit_non_rule_unchanged_and_none_without_alnum():
+    assert resolve_unit({"service": "vector", "host": "host01"}) == "vector"
+    assert resolve_unit({"host": "-"}) is None
+    assert resolve_unit({"service": "-", "host": "---"}) is None
+
+
+def test_resolve_unit_strict_unchanged_for_rule_role():
+    assert resolve_unit_strict({"service": "app-errors", "service_role": "rule"}) == "app-errors"

@@ -54,7 +54,8 @@ def _normalize_unit_raw(raw):
 def resolve_unit(alert):
     """Best-effort container/log-stream name from the alert. None if unusable.
 
-    Preference order: `unit` > `service` > `host` (Phase 4.1) -- an adapter
+    Preference order: `unit` > `service` > `host` (Phase 4.1; a rule-role
+    service -- `service_role == "rule"` -- is skipped, it names a rule, not a workload) -- an adapter
     or operator can name the real docker container / log unit explicitly
     (e.g. openobserve.py's optional `unit`/`container` template field), so
     the alert name stops masquerading as the unit once a real one is known.
@@ -64,7 +65,10 @@ def resolve_unit(alert):
     correlation gate key -- see resolve_unit_strict below, which is the one
     gate callers must use instead."""
     try:
-        raw = alert.get("unit") or alert.get("service") or alert.get("host") or ""
+        service = alert.get("service") if alert.get("service_role") != "rule" else None
+        raw = alert.get("unit") or service or alert.get("host") or ""
+        if not any(c.isalnum() for c in str(raw)):
+            return None
         return _normalize_unit_raw(raw)
     except Exception:
         return None

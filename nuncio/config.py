@@ -2167,10 +2167,10 @@ def build_gatherer(settings, store, health=None,
         store, a, now,
     )
     collectors = {
-        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, log_routed=logs_routed),
+        "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, log_routed=logs_routed, now=now),
         "container_state": lambda a, k, now: collect_container_state(cont_inspect, a),
         "metrics": lambda a, k, now: collect_metrics(mets_query, a),
-        "kernel": lambda a, k, now: collect_kernel(logs_query, a),
+        "kernel": lambda a, k, now: collect_kernel(logs_query, a, now=now),
         "correlated": lambda a, k, now: collect_correlated(
             store, k, now, window_s=settings.NUNCIO_CORRELATION_WINDOW_S, alert=a, deps=deps,
             host_domains=settings.host_domains,
@@ -2191,10 +2191,10 @@ def build_gatherer(settings, store, health=None,
     # degrade to `collectors` (harmless either way, but explicit is clearer).
     full_collectors = {
         "recent_logs": lambda a, k, now: collect_recent_logs(logs_query, a, max_lines=300, max_bytes=24000,
-                                                         log_routed=logs_routed),
+                                                         log_routed=logs_routed, now=now),
         "container_state": lambda a, k, now: collect_container_state(cont_inspect, a, max_log_lines=150),
         "metrics": lambda a, k, now: collect_metrics(mets_query, a, limit=80),
-        "kernel": lambda a, k, now: collect_kernel(logs_query, a, max_lines=150),
+        "kernel": lambda a, k, now: collect_kernel(logs_query, a, max_lines=150, now=now),
         "correlated": lambda a, k, now: collect_correlated(
             store, k, now, window_s=settings.NUNCIO_CORRELATION_WINDOW_S, alert=a, deps=deps,
             host_domains=settings.host_domains, limit=50, top_n=12,

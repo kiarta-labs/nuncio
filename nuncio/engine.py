@@ -37,12 +37,15 @@ from nuncio.envelope import (
     build_brief_text_raw, build_brief_title, build_detail_html, build_email_html,
     build_email_subject, build_email_text, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
-    severity_to_notify_type,
+    severity_to_notify_type, title_subject, _brief_clause,
 )
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
-from nuncio.model import categorize, disposition, normalize_tier
-from nuncio.redactor import count_redactions, redact, scrub_for_knowledge_plane
+from nuncio import model as _model
+from nuncio.model import categorize, disposition, normalize_tier, score_categories
+from nuncio.redactor import (
+    count_redactions, redact, scrub_for_knowledge_plane, structural_identifiers,
+)
 from nuncio.prompt import (
     build_level_a_messages, build_level_b_messages, build_knowledge_messages, validate_output,
     normalize_enrichment, render_structured, validate_structured, build_full_triage_messages,
@@ -50,6 +53,9 @@ from nuncio.prompt import (
 from nuncio.render import build_envelope, RAW_FALLBACK_MARKER
 
 log = logging.getLogger("nuncio.engine")
+
+_GARNISH_CONFIDENCE_MAX = 0.5
+_TITLE_CLAUSE_MIN_CONFIDENCE = 0.5
 
 KNOWLEDGE_GUIDANCE_HEADER = "General guidance (knowledge plane)"
 
@@ -470,8 +476,9 @@ class Engine:
                 # to it, not end up trailing the unrelated "General guidance"
                 # addendum the knowledge plane may append after it.
                 enrichment = f"{enrichment.rstrip()}\n\n(severity inferred, not reported by the source)"
+            confidence = meta.get("confidence")
             enrichment = self._garnish_with_knowledge(alert, enrichment, deadline, effective_depth,
-                                                       trusted=trusted)
+                                                       trusted=trusted, confidence=confidence)
             if flap_note:
                 # Appended LAST (after the knowledge garnish) -- this is a
                 # delivery-level annotation about the alert's flapping
@@ -485,7 +492,7 @@ class Engine:
             # P1: the trusted leg embeds the unredacted raw instead; a
             # trusted flag WITHOUT its raw_full fails closed to redacted.
             envelope_raw = (raw_full if (trusted and isinstance(raw_full, str))
-                            else self._redact(raw_text)[0])
+                            else self._redact_spared(raw_text, self._spare_for(alert))[0])
             # S-track: deterministic identity + header block. The entity
             # replaces LLM-composed identity in the headline; the header
             # prepends severity/affected to the FULL detail only (summary
@@ -506,6 +513,8 @@ class Engine:
                 **self._presentation(key, alert, compute_fingerprint(alert)),
                 header=f"Severity: {sev_word}\nAffected: {entity}",
                 value=alert.get("value") or "",
+                episode=self._episode_of(alert),
+                **self._title_kwargs(alert, enrichment, severity, confidence),
             )
             if sections_red:
                 try:
@@ -837,7 +846,68 @@ class Engine:
         except Exception:
             return {}
 
-    def _redact_field(self, v, trusted=False):
+    def _redact_spared(self, text, spare):
+        """`self._redact(text)`, passing the alert's structural identifiers as
+        `spare` (entropy backstop only) when the engine is wired to the real
+        redactor. An injected stand-in redactor never sees the keyword. Any
+        failure falls back to the plain, unspared redaction."""
+        if spare and self._redact is redact:
+            try:
+                return redact(text, spare=spare)
+            except Exception:
+                pass
+        return self._redact(text)
+
+    @staticmethod
+    def _spare_for(alert):
+        """The identifiers to spare from the entropy backstop, or None. Its
+        own guard: a bug here degrades to full redaction, never to leakage."""
+        try:
+            spare = structural_identifiers(alert)
+            return spare or None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _raw_title_kwargs(alert):
+        """Rule-role title inputs for the raw path (no clause: nothing was
+        enriched)."""
+        try:
+            if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+                return {}
+            return {"rule": True, "subject": title_subject(alert), "clause": "",
+                    "threshold": str(alert.get("threshold") or "")}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _episode_of(alert):
+        try:
+            return str((alert or {}).get("episode") or "")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _title_kwargs(alert, enrichment, severity, confidence):
+        """build_envelope kwargs for the rule-role title (empty for every
+        other alert, leaving its title untouched). The clause is the first
+        enrichment line, used only for a problem the model is confident in."""
+        try:
+            if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+                return {}
+            clause = ""
+            if (confidence is not None and confidence >= _TITLE_CLAUSE_MIN_CONFIDENCE
+                    and disposition(severity or "unknown") == "problem"):
+                for line in str(enrichment or "").splitlines():
+                    if line.strip():
+                        clause = line.strip()
+                        break
+            return {"title_rule": True, "title_subject": title_subject(alert),
+                    "title_clause": clause, "threshold": str(alert.get("threshold") or "")}
+        except Exception:
+            return {}
+
+    def _redact_field(self, v, trusted=False, spare=None):
         """Redact one alert-dict value regardless of its JSON type. See the
         comment in `_enrich` for why non-strings go through json.dumps rather
         than str()/repr(). Returns (redacted_text, finding_count) — the count
@@ -859,7 +929,7 @@ class Engine:
                 text_in = str(v)
         if trusted:
             return text_in, 0
-        text, findings = self._redact(text_in)
+        text, findings = self._redact_spared(text_in, spare)
         count = count_redactions(findings)
         return text, count
 
@@ -872,8 +942,9 @@ class Engine:
         unmasked (count 0) -- for prompt construction on the trusted leg."""
         red_alert = {}
         redaction_count = 0
+        spare = None if trusted else self._spare_for(alert)
         for k, v in alert.items():
-            text, count = self._redact_field(v, trusted=trusted)
+            text, count = self._redact_field(v, trusted=trusted, spare=spare)
             red_alert[k] = text
             redaction_count += count
         return red_alert, redaction_count
@@ -969,12 +1040,13 @@ class Engine:
         messages, sections_red, bundle_bytes, extra_red = self._gather_standard(
             alert, red_alert, deadline, key, use_structured, trusted=trusted)
         redaction_count += extra_red
-        content, usage, llm_ms, enrich_format, severity_inferred = self._run_structured_call(
-            messages, deadline, use_structured, alert=alert, trusted=trusted)
+        content, usage, llm_ms, enrich_format, severity_inferred, confidence = \
+            self._run_structured_call(
+                messages, deadline, use_structured, alert=alert, trusted=trusted)
         meta = {
             "redaction_count": redaction_count, "bundle_bytes": bundle_bytes, "llm_ms": llm_ms,
             "sections_red": sections_red, "enrich_format": enrich_format,
-            "severity_inferred": severity_inferred,
+            "severity_inferred": severity_inferred, "confidence": confidence,
         }
         return content, usage, meta
 
@@ -1045,12 +1117,13 @@ class Engine:
                 alert, red_alert, deadline, key, use_structured, seed_sections=sections_red,
                 trusted=trusted)
             redaction_count += extra_red
-            content, usage, llm_ms, enrich_format, severity_inferred = self._run_structured_call(
-                messages, deadline, use_structured, alert=alert, trusted=trusted)
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence = \
+                self._run_structured_call(
+                    messages, deadline, use_structured, alert=alert, trusted=trusted)
             meta = {
                 "redaction_count": redaction_count, "bundle_bytes": bundle_bytes, "llm_ms": llm_ms,
                 "sections_red": sections_red, "enrich_format": enrich_format,
-                "severity_inferred": severity_inferred,
+                "severity_inferred": severity_inferred, "confidence": confidence,
             }
             return content, usage, meta
 
@@ -1138,11 +1211,11 @@ class Engine:
             tight_bound = remaining2 - _FULL_RCA_DELIVERY_RESERVE_S
             if tight_bound < _FULL_RCA_TIGHT_MIN_S:
                 raise _Fallback("deadline")
-            content, usage, llm_ms, enrich_format, severity_inferred = self._run_structured_call(  # pragma: no cover
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence = self._run_structured_call(  # pragma: no cover
                 messages, deadline, use_structured, alert=alert, bound=tight_bound, allow_retry=False,
                 trusted=trusted)
         else:
-            content, usage, llm_ms, enrich_format, severity_inferred = self._run_structured_call(
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence = self._run_structured_call(
                 messages, deadline, use_structured, alert=alert, bound=rca_bound,
                 retry_cost=rca_bound + _FULL_RCA_DELIVERY_RESERVE_S, allow_retry=True,
                 trusted=trusted)
@@ -1151,7 +1224,7 @@ class Engine:
             "redaction_count": redaction_count, "bundle_bytes": bundle_bytes,
             "llm_ms": (triage_llm_ms or 0.0) + (llm_ms or 0.0),
             "sections_red": sections_red, "enrich_format": enrich_format,
-            "severity_inferred": severity_inferred,
+            "severity_inferred": severity_inferred, "confidence": confidence,
         }
         return content, _sum_usage(triage_usage, usage), meta
 
@@ -1162,7 +1235,9 @@ class Engine:
         `_enrich` so `_enrich_full`'s deep RCA call (and its degraded/tight
         single-call fallbacks) go through the EXACT same structured contract
         as every standard call. Returns
-        `(content, usage, llm_ms, enrich_format, severity_inferred)`.
+        `(content, usage, llm_ms, enrich_format, severity_inferred, confidence)`;
+        `confidence` is the model's float in [0, 1] on the structured rung,
+        None on the text rung or when absent/invalid.
 
         `trusted` (P1) skips the output echo-redact below (model fields pass
         through verbatim on the trusted leg); the disposition hard gate
@@ -1184,6 +1259,7 @@ class Engine:
 
         enrich_format = "text"
         severity_inferred = None
+        confidence = None
         if use_structured and not capability_recall:
             # Parse discipline: only content that LOOKS JSON-intended (starts
             # with "{", after stripping whitespace + one optional ```json
@@ -1220,6 +1296,10 @@ class Engine:
                 sev = parsed.get("severity")
                 if isinstance(sev, str) and sev.strip().lower() in _CANONICAL_SEVERITIES:
                     severity_inferred = sev.strip().lower()
+                conf = fields.get("confidence")
+                if isinstance(conf, (int, float)) and not isinstance(conf, bool) \
+                        and 0.0 <= float(conf) <= 1.0:
+                    confidence = float(conf)
 
         if enrich_format != "structured":
             # Text rung -- reached via: NUNCIO_ENRICH_FORMAT=text, a
@@ -1237,7 +1317,7 @@ class Engine:
             content = (_passthrough_redact(content)[0] if trusted
                        else self._redact(content)[0])
 
-        return content, usage, llm_ms, enrich_format, severity_inferred
+        return content, usage, llm_ms, enrich_format, severity_inferred, confidence
 
     def _call_llm_with_ladder(self, messages, deadline, use_structured, bound=None,
                                retry_cost=None, allow_retry=True):
@@ -1398,7 +1478,8 @@ class Engine:
             content, usage = raw, None
         return content, usage, elapsed
 
-    def _garnish_with_knowledge(self, alert, enrichment_text, deadline, depth=None, trusted=False):
+    def _garnish_with_knowledge(self, alert, enrichment_text, deadline, depth=None, trusted=False,
+                                confidence=None):
         """Best-effort knowledge-plane garnish, called AFTER the private-plane
         enrichment has already been produced and validated. Structurally
         privacy-preserving: the ONLY thing that can ever reach
@@ -1468,6 +1549,18 @@ class Engine:
         try:
             alert_class = (alert.get("category") if isinstance(alert, dict) else None) \
                 or categorize(alert if isinstance(alert, dict) else {})
+            # Evidence gate: generic guidance is only worth a call when the
+            # alert actually points at the class (a source-supplied category,
+            # or a keyword hit) -- a class reached by default carries none.
+            a_dict = alert if isinstance(alert, dict) else {}
+            if not a_dict.get("category"):
+                if score_categories(a_dict).get(alert_class, 0) < _model._HIT_WEIGHT:
+                    log.debug("knowledge-plane garnish skipped: no category or keyword evidence")
+                    return enrichment_text
+            # A confident private-plane cause needs no generic addendum.
+            if confidence is not None and confidence >= _GARNISH_CONFIDENCE_MAX:
+                log.debug("knowledge-plane garnish skipped: confidence %.2f", confidence)
+                return enrichment_text
             routed = self.router.route_knowledge(alert_class)
             if routed is None:
                 return enrichment_text
@@ -1535,7 +1628,7 @@ class Engine:
         except Exception:
             pass
         try:
-            safe = self._redact(raw_text)[0]
+            safe = self._redact_spared(raw_text, self._spare_for(alert))[0]
         except Exception:
             safe = raw_text
         envelope = None
@@ -1578,9 +1671,12 @@ class Engine:
                 brief_md=build_brief_md_raw(safe, pres.get("link", ""), unavailable=marker,
                                             entity=entity, host=host, service=service),
                 brief_title=build_brief_title(
-                    severity, host, service, entity=entity, summary=summary),
+                    severity, host, service, entity=entity, summary=summary,
+                    **self._raw_title_kwargs(alert)),
                 brief_subtitle=build_brief_subtitle(recurrence_text(count, label)),
                 brief_text=build_brief_text_raw(safe, unavailable=marker),
+                episode=(self._episode_of(alert) if alert is not None
+                         else str((meta or {}).get("episode") or "")),
                 **pres,
             )
             try:

@@ -510,3 +510,21 @@ def test_gatherer_uses_routed_hook_only_when_routes_exist(tmp_path):
         assert g is not None
     finally:
         store.close()
+
+
+def test_rule_role_collector_path_with_service_keyed_route_still_fires():
+    fake = Fake(rows={"": [{"message": "route line"}]})
+    c = client(fake, {"name": "svc", "match": "^example-rule", "stream": "syslog", "field": "program"})
+    alert = {"host": "-", "service": "example-rule", "service_role": "rule", "state": "firing"}
+    out = collect_recent_logs(c.query, alert, log_routed=c.query_routed)
+    assert "route line" in out
+    assert "syslog program=example-rule" in out
+
+
+def test_rule_role_without_subject_and_without_matching_route_issues_no_query():
+    fake = Fake(rows={"": [{"message": "should not appear"}]})
+    c = client(fake, {"name": "svc", "match": "^other", "stream": "syslog", "field": "program"})
+    alert = {"host": "-", "service": "example-rule", "service_role": "rule", "state": "firing"}
+    out = collect_recent_logs(c.query, alert, log_routed=c.query_routed)
+    assert "should not appear" not in out
+    assert fake.searches() == []

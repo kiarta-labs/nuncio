@@ -2279,3 +2279,21 @@ def test_entry_headers_threaded_to_all_planes(tmp_path):
         assert h2 == {"X-Tenant": "t"}
     finally:
         app.store.close()
+
+
+def test_build_gatherer_log_collectors_pass_now_to_the_window(monkeypatch):
+    from nuncio.store import Store
+    seen = {}
+    monkeypatch.setattr(config, "collect_recent_logs",
+                        lambda q, a, **kw: seen.setdefault("logs", []).append(kw.get("now")) or "x")
+    monkeypatch.setattr(config, "collect_kernel",
+                        lambda q, a, **kw: seen.setdefault("kernel", []).append(kw.get("now")) or "x")
+    store = Store(":memory:")
+    try:
+        g = config.build_gatherer(config.load_settings(base_env()), store)
+        for pool in (g.collectors, g.full_collectors):
+            pool["recent_logs"]({"host": "h"}, "k", 1234.0)
+            pool["kernel"]({"host": "h"}, "k", 1234.0)
+    finally:
+        store.close()
+    assert seen["logs"] == [1234.0, 1234.0] and seen["kernel"] == [1234.0, 1234.0]

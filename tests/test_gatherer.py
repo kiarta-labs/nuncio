@@ -329,3 +329,28 @@ def test_select_full_profile_includes_names_only_in_full_collectors():
     names_full = g.select({"service": "sonarr", "output": "container Created"}, profile="full")
     assert "recent_logs" not in names_low
     assert "recent_logs" in names_full
+
+
+def test_neutral_no_subject_marker_leaves_empty_streak_untouched():
+    state = {"text": "## Recent logs\n(no matching log lines)"}
+    collectors = {"recent_logs": lambda a, k, n: state["text"],
+                  "correlated": lambda a, k, n: "## Correlated\nx"}
+    g = Gatherer(collectors, timeout_s=2.0)
+    alert = {"service": "sonarr"}
+    g.gather(alert, "k1", now=1000.0)
+    g.gather(alert, "k1", now=1001.0)
+    assert g.empty_streaks()["recent_logs"] == 2
+    state["text"] = "## Recent logs\n(no host or unit to query)"
+    g.gather(alert, "k1", now=1002.0)
+    assert g.empty_streaks()["recent_logs"] == 2
+    state["text"] = "## Recent logs\nreal line"
+    g.gather(alert, "k1", now=1003.0)
+    assert g.empty_streaks()["recent_logs"] == 0
+
+
+def test_neutral_marker_on_a_fresh_gatherer_does_not_create_a_streak():
+    collectors = {"recent_logs": lambda a, k, n: "## Recent logs\n(no host or unit to query)",
+                  "correlated": lambda a, k, n: "## Correlated\nx"}
+    g = Gatherer(collectors, timeout_s=2.0)
+    g.gather({"service": "sonarr"}, "k1", now=1000.0)
+    assert g.empty_streaks().get("recent_logs", 0) == 0
