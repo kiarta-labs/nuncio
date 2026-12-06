@@ -181,12 +181,16 @@ def test_a_non_string_payload_source_is_404(server):
     assert keys(store) == []
 
 
-def test_same_junk_twice_in_one_minute_is_one_row_next_minute_two(server):
+def test_same_junk_within_an_hour_is_one_row_next_hour_two(server):
     app, store, now, port = server
+    now[0] = 7200.0  # an hour boundary, so +61 s stays in the same bucket
     assert post(port, "/ingest/generic", b"junk{") == 200
     assert post(port, "/ingest/generic", b"junk{") == 200
     assert len(keys(store)) == 1 and app.metrics.duplicates == 1
     now[0] += 61
+    assert post(port, "/ingest/generic", b"junk{") == 200
+    assert len(keys(store)) == 1 and app.metrics.duplicates == 2
+    now[0] += 3600
     assert post(port, "/ingest/generic", b"junk{") == 200
     assert len(keys(store)) == 2
 
@@ -290,7 +294,8 @@ def test_identity_only_for_openobserve_with_rule_and_stream():
     assert build('{"alert_name":"r1" broken', source="openobserve").identity == ""
 
 
-def test_key_is_content_and_minute_addressed():
-    a, b = build("junk", now=119.0), build("junk", now=120.0)
+def test_key_is_content_and_hour_addressed():
+    a, b = build("junk", now=3599.0), build("junk", now=3600.0)
     assert a.key != b.key and a.key.startswith("generic:malformed/")
-    assert build("junk", now=119.0).key == a.key
+    assert build("junk", now=3599.0).key == a.key
+    assert build("junk", now=120.0).key == build("junk", now=3000.0).key

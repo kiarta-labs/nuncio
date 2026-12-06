@@ -372,6 +372,28 @@ def build_detail_html(envelope, sections_red=None, cap_bytes=32000) -> str:
         return ""
 
 
+# Mirrors engine.KNOWLEDGE_GUIDANCE_HEADER (engine imports this module, so the
+# text is repeated here; a test pins the two together).
+_KNOWLEDGE_HEADER = "General guidance (knowledge plane)"
+
+
+def _is_knowledge_separator(lines, idx):
+    """True when lines[idx] is the `---` separator that precedes the knowledge
+    guidance block: a `---` line whose next non-blank line starts with the
+    knowledge header. Any other `---` (a Markdown horizontal rule the model
+    emitted mid-text) is ordinary content."""
+    try:
+        if not str(lines[idx]).lstrip().startswith("---"):
+            return False
+        for nxt in lines[idx + 1:]:
+            nxt = str(nxt).strip()
+            if nxt:
+                return nxt.startswith(_KNOWLEDGE_HEADER)
+        return False
+    except Exception:
+        return False
+
+
 # --- presentation helpers (pure; never raise) ---
 
 _ALERT_ID_BAD = re.compile(r"[^A-Za-z0-9_-]")
@@ -472,13 +494,14 @@ def build_brief_md_enriched(enrichment_text, link="") -> str:
     **Likely cause:** and **Next:** (the first check) parsed from the
     enrichment's fixed lead-ins; when neither is present, the next two
     non-empty lines instead. `[Open alert](link)` closes it. Content after a
-    `---` separator (knowledge guidance) is never included."""
+    knowledge-guidance separator is never included."""
     try:
         lines = []
-        for ln in str(enrichment_text or "").splitlines():
-            ln = ln.strip()
-            if ln.startswith("---"):
+        src = str(enrichment_text or "").splitlines()
+        for idx, ln in enumerate(src):
+            if _is_knowledge_separator(src, idx):
                 break
+            ln = ln.strip()
             if ln:
                 lines.append(ln)
         if not lines:
@@ -822,9 +845,10 @@ def build_brief_text_enriched(enrichment_text, severity="unknown"):
             match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
             return f"Resolved at {match.group(1)}." if match else "Resolved."
         issue, cause, nxt = "", None, None
-        for raw in text.splitlines():
-            if raw.lstrip().startswith("---"):
-                break  # a garnish/appendix block, never part of the findings
+        src = text.splitlines()
+        for idx, raw in enumerate(src):
+            if _is_knowledge_separator(src, idx):
+                break  # the knowledge-guidance block, never part of the findings
             line = _clean_brief_line(raw)
             if not line:
                 continue
@@ -911,8 +935,8 @@ def _email_blocks(envelope):
                  if not ln.lower().startswith(("severity:", "affected:"))]
         issue = lines[0] if lines else (getattr(envelope, "summary", "") or "")
         cause = nxt = None
-        for line in lines:
-            if line.startswith("---"):
+        for idx, line in enumerate(lines):
+            if _is_knowledge_separator(lines, idx):
                 break
             match = re.match(r"(?i)likely caus(?:ed by\b|e\b)\s*:?\s*(.*)$", line)
             if match and cause is None:

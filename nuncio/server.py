@@ -733,9 +733,9 @@ class App:
         because this row is already persisted.
 
         A recovery is never suppressed (`severity == "ok"`), and a firing that
-        follows a delivered recovery is let through -- but only while fewer
-        than two firings of that identity were delivered inside the window, so
-        a flapping rule is still bounded."""
+        follows a delivered recovery is ALWAYS let through, so "resolved" is
+        never the last delivered state of an identity that is firing again.
+        A firing directly after a firing stays inside the window rule."""
         try:
             window = self.cooldown_s or 0
             if not (window > 0):
@@ -755,9 +755,7 @@ class App:
             if last is None or (now - last) >= window:
                 return False
             if last_severity == "ok":
-                firing, _ok = self.store.cooldown_counts(ckey, now - window, exclude_key=key)
-                if firing < 2:
-                    return False
+                return False
             held = self.store.mark_suppressed_cooldown(key)
             if not held:
                 # CAS lost -- the row already moved on (worker/maintenance won

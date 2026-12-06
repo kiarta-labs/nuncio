@@ -141,6 +141,28 @@ def test_brief_text_stops_at_separator():
     assert "generic" not in out
 
 
+def test_brief_text_mid_text_rule_does_not_truncate():
+    text = "Pool exhausted.\n\n---\n\nLikely cause: a leak.\nNext: restart the pool."
+    out = build_brief_text_enriched(text, severity="critical")
+    assert "a leak" in out and "restart the pool" in out
+
+
+def test_brief_md_mid_text_rule_does_not_truncate_but_separator_does():
+    from nuncio.envelope import build_brief_md_enriched
+    mid = "Pool exhausted.\n---\nLikely caused by a leak.\nNext: restart."
+    md = build_brief_md_enriched(mid, "")
+    assert "a leak" in md and "restart" in md
+    real = ("Pool exhausted.\nLikely caused by a leak.\n\n---\n"
+            "General guidance (knowledge plane):\nNext: do generic things.")
+    assert "generic" not in build_brief_md_enriched(real, "")
+
+
+def test_knowledge_header_mirrors_the_engine_constant():
+    from nuncio.engine import KNOWLEDGE_GUIDANCE_HEADER
+    from nuncio.envelope import _KNOWLEDGE_HEADER
+    assert _KNOWLEDGE_HEADER == KNOWLEDGE_GUIDANCE_HEADER
+
+
 def test_brief_text_likely_causes_include_is_not_a_cause_line():
     text = "Pool exhausted.\nLikely causes include a leak or load."
     assert build_brief_text_enriched(text, severity="critical") == "Pool exhausted."

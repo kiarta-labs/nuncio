@@ -432,7 +432,7 @@ def test_recovery_recovery_both_queue(tmp_path):
         app.store.close()
 
 
-def test_flap_bound_third_firing_suppressed_every_recovery_delivered(tmp_path):
+def test_every_firing_after_a_recovery_is_delivered_every_recovery_delivered(tmp_path):
     app, now = build_app(tmp_path)
     try:
         queued = []
@@ -443,14 +443,27 @@ def test_flap_bound_third_firing_suppressed_every_recovery_delivered(tmp_path):
             now[0] += 10.0
             app.ingest("openobserve", o2_status(f"F{i}", "resolved"))
             queued.append(app.q.qsize())
-        # F0 F0r F1 F1r deliver; F2 suppressed, F2r delivered; F3 suppressed, F3r delivered
-        assert queued == [1, 2, 3, 4, 4, 5, 5, 6]
-        assert app.metrics.suppressed_cooldown == 2
+        # F0 is the first of the identity; every later firing follows a
+        # delivered recovery, so all firings and recoveries are delivered.
+        assert queued == [1, 2, 3, 4, 5, 6, 7, 8]
+        assert app.metrics.suppressed_cooldown == 0
     finally:
         app.store.close()
 
 
-def test_a_raising_counts_lookup_delivers(tmp_path, monkeypatch):
+def test_a_firing_directly_after_a_firing_is_still_suppressed(tmp_path):
+    app, now = build_app(tmp_path)
+    try:
+        app.ingest("openobserve", o2_status("F0", "firing"))
+        now[0] += 10.0
+        app.ingest("openobserve", o2_status("F1", "firing"))
+        assert app.q.qsize() == 1
+        assert app.metrics.suppressed_cooldown == 1
+    finally:
+        app.store.close()
+
+
+def test_a_raising_entry_lookup_delivers(tmp_path, monkeypatch):
     app, now = build_app(tmp_path)
     try:
         app.ingest("openobserve", o2_status("W1", "resolved"))
@@ -459,7 +472,7 @@ def test_a_raising_counts_lookup_delivers(tmp_path, monkeypatch):
         def boom(*a, **k):
             raise RuntimeError("store gone")
 
-        monkeypatch.setattr(app.store, "cooldown_counts", boom)
+        monkeypatch.setattr(app.store, "cooldown_last_entry", boom)
         assert app.ingest("openobserve", o2_status("W2", "firing")) == 200
         assert app.q.qsize() == 2
     finally:

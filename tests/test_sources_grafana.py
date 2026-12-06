@@ -263,10 +263,13 @@ def test_all_malformed_batch_still_yields_alerts():
 
 def test_structural_guard_still_rejects_missing_alerts():
     with pytest.raises(ValueError):
-        Grafana().parse({"status": "firing", "alerts": []}, headers={})
+        Grafana().parse({"status": "firing"}, headers={})
     with pytest.raises(ValueError):
         Grafana().parse({"status": "firing", "alerts": "nope"}, headers={})
 
+
+def test_empty_alerts_list_is_a_legitimate_empty_batch():
+    assert Grafana().parse({"status": "firing", "alerts": []}, headers={}) == []
 
 def test_firing_with_warning_label_is_warning():
     payload = _alert_with(

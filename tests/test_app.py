@@ -875,6 +875,13 @@ def test_ingest_zero_alert_batch_returns_200_and_persists_nothing(app, monkeypat
     assert app.metrics.ingested == 0  # nothing was persisted or queued
 
 
+def test_ingest_empty_grafana_alerts_list_is_200_no_row_no_delivery(app):
+    assert app.ingest("grafana", {"status": "resolved", "alerts": []}) == 200
+    assert app.metrics.ingested == 0
+    assert app.q.qsize() == 0
+    assert app.store.get_status("anything") is None
+
+
 def test_ingest_parse_raising_is_delivered_raw(app, monkeypatch):
     # Contrast with the zero-alert case above: a parse that RAISES is
     # unparseable, and is delivered raw rather than refused.

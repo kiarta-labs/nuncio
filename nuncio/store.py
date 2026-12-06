@@ -370,7 +370,7 @@ class Store:
                 "INSERT INTO alerts "
                 "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
                 " fingerprint, host, service, cooldown_key, tier, episode, short_code) "
-                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+                "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
                 "ON CONFLICT(key) DO NOTHING",
                 (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category, severity,
                  fingerprint, host, service, cooldown_key, tier, episode),
@@ -596,21 +596,6 @@ class Store:
         with self._lock:
             row = self._conn.execute(sql, params).fetchone()
         return (row[0], row[1]) if row else None
-
-    def cooldown_counts(self, cooldown_key, since, exclude_key=None):
-        """(firing, ok) counts of non-suppressed cells sharing `cooldown_key`
-        created at or after `since`: the flap bound for the repeat cooldown."""
-        sql = ("SELECT SUM(CASE WHEN COALESCE(severity,'') <> 'ok' THEN 1 ELSE 0 END), "
-               "SUM(CASE WHEN severity = 'ok' THEN 1 ELSE 0 END) FROM alerts "
-               "WHERE cooldown_key = ? AND created_at >= ? "
-               "AND status <> 'delivered_suppressed_cooldown'")
-        params = [cooldown_key, since]
-        if exclude_key is not None:
-            sql += " AND key <> ?"
-            params.append(exclude_key)
-        with self._lock:
-            row = self._conn.execute(sql, params).fetchone()
-        return (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
 
     def claim_assist(self, key):
         """Atomic CAS claim of `key` for the assist worker, moving

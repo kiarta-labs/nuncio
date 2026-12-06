@@ -62,8 +62,10 @@ class Alertmanager(SourceAdapter):
         if not isinstance(payload, dict):
             raise ValueError("alertmanager payload must be a JSON object")
         alerts = payload.get("alerts")
-        if not isinstance(alerts, list) or not alerts:
+        if not isinstance(alerts, list):
             raise ValueError("alertmanager payload has no alerts[]")
+        if not alerts:
+            return []  # a legitimate empty batch: nothing to deliver
         out = []
         for i, a in enumerate(alerts):
             # Per-entry fault isolation: one malformed entry (non-dict, or a

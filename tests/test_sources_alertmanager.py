@@ -168,6 +168,10 @@ def test_all_malformed_batch_still_yields_alerts():
 
 def test_structural_guard_still_rejects_missing_alerts():
     with pytest.raises(ValueError):
-        Alertmanager().parse({"alerts": []}, headers={})
+        Alertmanager().parse({"status": "firing"}, headers={})
     with pytest.raises(ValueError):
         Alertmanager().parse({"alerts": "nope"}, headers={})
+
+
+def test_empty_alerts_list_is_a_legitimate_empty_batch():
+    assert Alertmanager().parse({"alerts": []}, headers={}) == []

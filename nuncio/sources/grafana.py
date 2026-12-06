@@ -52,8 +52,10 @@ class Grafana(SourceAdapter):
         if not isinstance(payload, dict):
             raise ValueError("grafana payload must be a JSON object")
         alerts = payload.get("alerts")
-        if not isinstance(alerts, list) or not alerts:
+        if not isinstance(alerts, list):
             raise ValueError("grafana payload has no alerts[]")
+        if not alerts:
+            return []  # a legitimate empty batch: nothing to deliver
         common_labels = payload.get("commonLabels") or {}
         out = []
         for i, a in enumerate(alerts):

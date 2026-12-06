@@ -90,15 +90,15 @@ def _salvage(body_text):
 def malformed_parsed_alert(source_name, body_text, reason, now, body_bytes=None):
     """The `ParsedAlert` for a body that could not be ingested normally.
 
-    The key is content- and minute-addressed, so the same junk repeated within
-    a minute is one row. The cooldown identity is empty, except for an
+    The key is content- and hour-addressed, so the same junk repeated within
+    an hour is one row. The cooldown identity is empty, except for an
     OpenObserve body whose rule and stream were both salvaged."""
     if not isinstance(body_text, str):
         body_text = str(body_text)
     if body_bytes is None:
         body_bytes = body_text.encode("utf-8", "replace")
     digest = hashlib.sha256(body_bytes).hexdigest()[:16]
-    key = f"{source_name}:malformed/{digest}/{int(now // 60)}"
+    key = f"{source_name}:malformed/{digest}/{int(now // 3600)}"
     found = _salvage(body_text)
     if found.get("lifecycle", "").lower() in _RESOLVED:
         severity = "ok"
@@ -133,7 +133,7 @@ def minimal_parsed_alert(source_name, body_text, reason, now):
         excerpt = text[:EXCERPT_MAX]
     except Exception:
         digest, excerpt = "0" * 16, ""
-    key = f"{source_name}:malformed/{digest}/{int(now // 60)}"
+    key = f"{source_name}:malformed/{digest}/{int(now // 3600)}"
     alert = {"host": "-", "service": "unparseable payload", "state": "unknown",
              "severity": "unknown", "output": excerpt, "timestamp": "",
              "source": source_name}

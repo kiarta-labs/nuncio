@@ -731,7 +731,7 @@ def test_legacy_delivered_raw_pending_enrich_row_is_purged_like_other_delivered_
     s.close()
 
 
-# --- cooldown_last_entry / cooldown_counts ------------------------------------
+# --- cooldown_last_entry ------------------------------------
 
 def _clocked(tmp_path):
     now = [1000.0]
@@ -752,24 +752,6 @@ def test_cooldown_last_entry_returns_newest_non_suppressed_with_severity(tmp_pat
         assert s.cooldown_last_entry("c", exclude_key="k2") == (1000.0, "warning")
         assert s.cooldown_last("c") == 1010.0  # the original is unchanged
         assert s.cooldown_last_entry("other") is None
-    finally:
-        s.close()
-
-
-def test_cooldown_counts_split_firing_and_ok_inside_the_window(tmp_path):
-    s, now = _clocked(tmp_path)
-    try:
-        s.persist("a", "p", severity="critical", cooldown_key="c")
-        now[0] += 100
-        s.persist("b", "p", severity="ok", cooldown_key="c")
-        now[0] += 100
-        s.persist("c1", "p", severity=None, cooldown_key="c")
-        s.persist("d", "p", severity="warning", cooldown_key="c")
-        s.mark_suppressed_cooldown("d")
-        assert s.cooldown_counts("c", 0) == (2, 1)
-        assert s.cooldown_counts("c", 1150) == (1, 0)
-        assert s.cooldown_counts("c", 0, exclude_key="a") == (1, 1)
-        assert s.cooldown_counts("none", 0) == (0, 0)
     finally:
         s.close()
 
