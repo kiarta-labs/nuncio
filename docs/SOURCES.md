@@ -103,7 +103,7 @@ OpenObserve destinations post whatever JSON template you write. This body lines 
  "start_time":"{alert_start_time}","end_time":"{alert_end_time}",
  "message":"{alert_description}","condition":"{alert_operator} {alert_threshold}",
  "count":"{alert_count}","agg_value":"{alert_agg_value}",
- "rows":{rows:5},"url":"{alert_url}",
+ "rows":"{rows:5}","url":"{alert_url}",
  "unit":"{container_name}","host":"{hostname}"}
 ```
 
