@@ -527,6 +527,11 @@ class Engine:
                 value=alert.get("value") or "",
                 episode=self._episode_of(alert),
                 brief_detail=self.brief_detail,
+                raw_issue=(summarize_raw(
+                    self._redact_spared(alert.get("output") or envelope_raw,
+                                        self._spare_for(alert))[0],
+                    entity, alert.get("host") or "", alert.get("service") or "")
+                    if self.brief_detail != "off" else ""),
                 **self._title_kwargs(alert, enrichment, severity, confidence),
             )
             if sections_red:

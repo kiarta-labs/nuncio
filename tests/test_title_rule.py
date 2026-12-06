@@ -129,9 +129,9 @@ def test_non_rule_other_number_kept():
     assert "4 retries" in t
 
 
-def test_non_rule_recovery_ignores_clause():
+def test_non_rule_recovery_uses_clause_when_provided():
     assert build_brief_title("ok", "web-1", "nginx",
-                             clause="Something broke.") == f"{OK} web-1 \u2014 nginx"
+                             clause="Something broke.") == f"{OK} web-1 \u2014 Something broke"
 
 
 def test_non_rule_control_chars_stripped():

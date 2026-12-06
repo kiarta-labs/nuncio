@@ -809,7 +809,7 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
         metric = "" if str(severity).lower() == "ok" else format_metric(value)
         tail = ""
         clause = _CTRL_RE.sub("", str(clause or ""))
-        if clause and str(severity).lower() != "ok":
+        if clause:
             fixed = h or svc
             prefix = f"{sev} {fixed} — " if fixed else f"{sev} "
             clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(prefix)))

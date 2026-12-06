@@ -268,5 +268,14 @@ def test_generic_brief_detail_both_includes_raw_issue(store):
     key = "grafana:abc/firing/13"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_text.startswith("raw\n")
+    assert d.sent[0].brief_text.startswith("upstream timed out\n")
     assert "nginx on web-1 is timing out upstream." in d.sent[0].brief_text
+
+
+def test_generic_recovery_title_uses_raw_issue_when_detail_both(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    eng, d = make(store, LLM(GOOD), brief_detail="both")
+    key = "grafana:abc/resolved/14"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith("\u2705 web-1 \u2014 upstream timed out")

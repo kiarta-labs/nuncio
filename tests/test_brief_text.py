@@ -258,6 +258,31 @@ def test_build_envelope_brief_detail_both():
     assert "Likely: inadequate cooling under load." in env.brief_text
 
 
+def test_build_envelope_recovery_title_uses_raw_issue():
+    env = build_envelope(
+        "Resolved.", "raw", severity="ok", host="dotto",
+        service="hermes_channel_down", brief_detail="both",
+        raw_issue="Hermes channel recovery canary: the test channel is connected again.",
+        title_rule=True, title_subject="dotto")
+    assert env.brief_title.startswith("\u2705 dotto \u2014 Hermes channel recovery canary")
+    assert env.brief_text == (
+        "Resolved: Hermes channel recovery canary: the test channel is connected again.")
+
+
+def test_build_envelope_generic_recovery_title_uses_raw_issue():
+    env = build_envelope(
+        "Resolved.", "raw", severity="ok", host="web-1", service="nginx",
+        brief_detail="both", raw_issue="Upstream recovered after three retries.")
+    assert env.brief_title.startswith("\u2705 web-1 \u2014 Upstream recovered")
+
+
+def test_build_envelope_recovery_default_off_keeps_code_title():
+    env = build_envelope(
+        "Resolved.", "raw", severity="ok", host="dotto",
+        service="hermes_channel_down", title_rule=True, title_subject="dotto")
+    assert env.brief_title == "\u2705 dotto \u2014 hermes_channel_down"
+
+
 def test_bare_url_is_stripped_from_the_brief():
     body = build_brief_text_enriched(
         "Pool exhausted. See https://example.com/x\nLikely cause: a leak.",
