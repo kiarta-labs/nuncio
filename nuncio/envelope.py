@@ -849,6 +849,7 @@ def _clean_brief_line(text):
     try:
         text = str(text or "")
         text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = re.sub(r"https?://\S+", "", text)
         text = re.sub(r"[*_`#]+", "", text)
         return " ".join(text.split()).strip()
     except Exception:
@@ -871,25 +872,87 @@ def _brief_clause(text, limit=80):
         return ""
 
 
-def build_brief_text_enriched(enrichment_text, severity="unknown"):
-    """Link-free, Markdown-free body: Likely/Next for a problem, a single
-    Resolved line for a recovery, and the issue line only when neither action
-    line exists. Never raises."""
+def _brief_line(text):
+    """First non-empty, non-knowledge line, cleaned; never raises."""
     try:
-        text = str(enrichment_text or "")
-        if str(severity).lower() == "ok":
-            match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
-            return f"Resolved at {match.group(1)}." if match else "Resolved."
-        issue, cause, nxt = "", None, None
-        src = text.splitlines()
+        src = str(text or "").splitlines()
         for idx, raw in enumerate(src):
             if _is_knowledge_separator(src, idx):
-                break  # the knowledge-guidance block, never part of the findings
+                break
             line = _clean_brief_line(raw)
+            if line:
+                return line
+    except Exception:
+        pass
+    return ""
+
+
+def _brief_low_value(line):
+    try:
+        key = _brief_clause(line).lower()
+        return (key in _LOW_VALUE_CLAUSES
+                or _clean_brief_line(line).lower().strip(" .") in _LOW_VALUE_CLAUSES)
+    except Exception:
+        return False
+
+
+def _brief_same(a, b):
+    """Exact normalized equality only. A prefix match would drop the model's
+    extra recurrence/context when the raw issue is a prefix of the summary."""
+    try:
+        na = " ".join(str(a or "").lower().split()).strip(" .")
+        nb = " ".join(str(b or "").lower().split()).strip(" .")
+        return bool(na) and na == nb
+    except Exception:
+        return False
+
+
+def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off", raw_issue=""):
+    """Link-free, Markdown-free brief body.
+
+    `detail` (NUNCIO_BRIEF_DETAIL) chooses what precedes the model's
+    Likely/Next lines: `off` (the legacy action-only body), `summary` (the
+    model's first line), `issue` (the raw alert's first line), or `both`.
+    `raw_issue` is the already-redacted raw alert's first line. A recovery
+    gets `Resolved: <issue>` / the model's recovery line instead of the bare
+    `Resolved.`. Never raises."""
+    try:
+        text = str(enrichment_text or "")
+        mode = str(detail or "off").strip().lower()
+        if mode not in ("off", "summary", "issue", "both"):
+            mode = "off"
+        raw = _clean_brief_line(raw_issue)
+        issue = _brief_line(text)
+        if str(severity).lower() == "ok":
+            if mode == "off":
+                match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
+                return f"Resolved at {match.group(1)}." if match else "Resolved."
+            lines = []
+            if mode in ("issue", "both") and raw and not _brief_low_value(raw):
+                lines.append(f"Resolved: {_truncate(raw, _BRIEF_TEXT_MAX)}")
+            if mode in ("summary", "both") and issue and not _brief_low_value(issue):
+                if not lines or not _brief_same(issue, raw):
+                    if not (lines and re.fullmatch(
+                            r"(?i)resolved(?:\s+at\s+\d{1,2}:\d{2})?\.?", issue.strip())):
+                        lines.append(_truncate(issue, _BRIEF_TEXT_MAX))
+            if not lines:
+                match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
+                return f"Resolved at {match.group(1)}." if match else "Resolved."
+            return "\n".join(lines)[:_BRIEF_TEXT_MAX].rstrip()
+        lines = []
+        if mode in ("issue", "both") and raw and not _brief_low_value(raw):
+            lines.append(_truncate(raw, _BRIEF_TEXT_MAX))
+        if mode in ("summary", "both") and issue and not _brief_low_value(issue):
+            if not lines or not _brief_same(issue, raw):
+                lines.append(_truncate(issue, _BRIEF_TEXT_MAX))
+        cause = nxt = None
+        src = text.splitlines()
+        for idx, raw_line in enumerate(src):
+            if _is_knowledge_separator(src, idx):
+                break
+            line = _clean_brief_line(raw_line)
             if not line:
                 continue
-            if not issue:
-                issue = line
             match = re.match(r"(?i)likely caus(?:ed by\b|e\b)\s*:?\s*(.*)$", line)
             if match and cause is None:
                 cause = match.group(1)
@@ -897,20 +960,19 @@ def build_brief_text_enriched(enrichment_text, severity="unknown"):
             match = re.match(r"(?i)next:\s*(.*)$", line)
             if match and nxt is None:
                 nxt = match.group(1)
-        out = []
         if cause:
             clause = _brief_clause(cause)
             if clause:
-                out.append(f"Likely: {clause}.")
+                lines.append(f"Likely: {clause}.")
         if nxt:
             clause = _brief_clause(nxt)
             if clause:
-                out.append(f"Next: {clause}.")
-        if not out and issue:
+                lines.append(f"Next: {clause}.")
+        if not lines and issue:
             clause = _brief_clause(issue, _BRIEF_TEXT_MAX - 1)
             if clause:
-                out.append(clause + ("." if not clause.endswith((".", "!", "?")) else ""))
-        return "\n".join(out)[:_BRIEF_TEXT_MAX].rstrip()
+                lines.append(clause + ("." if not clause.endswith((".", "!", "?")) else ""))
+        return "\n".join(lines)[:_BRIEF_TEXT_MAX].rstrip()
     except Exception:
         return ""
 

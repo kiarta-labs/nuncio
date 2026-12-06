@@ -218,7 +218,7 @@ class Engine:
                   fingerprint_window_s=172800, evidence_max_bytes=32000,
                  email_max_bytes=100000,
                  assist=None, enrich_format="auto",
-                 brief_title_clause=False,
+                 brief_title_clause=False, brief_detail="off",
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
@@ -313,6 +313,12 @@ class Engine:
         # non-rule sources, so the default stays byte-identical to the legacy
         # title for every other alert.
         self.brief_title_clause = bool(brief_title_clause)
+        # NUNCIO_BRIEF_DETAIL: what precedes the model's Likely/Next lines in
+        # the brief body (off|summary|issue|both). Off by default; the
+        # homelab opts into `both`.
+        self.brief_detail = str(brief_detail or "off").strip().lower()
+        if self.brief_detail not in ("off", "summary", "issue", "both"):
+            self.brief_detail = "off"
         # Phase B: NUNCIO_ENRICH_DEPTH ("full" default, "low" opt-out) +
         # NUNCIO_FULL_BUDGET_S (informational here -- the actual budget a
         # full-depth alert runs under is baked into the `Deadline` object
@@ -520,6 +526,7 @@ class Engine:
                 header=f"Severity: {sev_word}\nAffected: {entity}",
                 value=alert.get("value") or "",
                 episode=self._episode_of(alert),
+                brief_detail=self.brief_detail,
                 **self._title_kwargs(alert, enrichment, severity, confidence),
             )
             if sections_red:

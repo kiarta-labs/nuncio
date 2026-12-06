@@ -261,3 +261,12 @@ def test_non_rule_alert_title_keeps_legacy_on_recovery(store):
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title == "\u2705 web-1 \u2014 nginx"
+
+
+def test_generic_brief_detail_both_includes_raw_issue(store):
+    eng, d = make(store, LLM(GOOD), brief_detail="both")
+    key = "grafana:abc/firing/13"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_text.startswith("raw\n")
+    assert "nginx on web-1 is timing out upstream." in d.sent[0].brief_text
