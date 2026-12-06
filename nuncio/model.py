@@ -144,6 +144,21 @@ def real_host(value):
     return None
 
 
+# A template variable the sender left unexpanded (e.g. `{container_name}` when
+# the rule that fired does not select that column). Such a field carries no
+# information and must be treated as absent, never as a real host/unit/service.
+_PLACEHOLDER_RE = re.compile(r"^\{[A-Za-z_][A-Za-z0-9_.]*(?::\d+)?\}$")
+
+
+def is_unexpanded_placeholder(value):
+    """True iff `value` is a string whose whole (stripped) content is a single
+    unexpanded `{name}` or `{name:N}` template variable. Pure, never raises."""
+    try:
+        return isinstance(value, str) and bool(_PLACEHOLDER_RE.match(value.strip()))
+    except Exception:
+        return False
+
+
 def canonical_host(value, domains=()):
     """Deterministic, pure string canonicalization of a host identity for
     CORRELATION COMPARISON ONLY -- never persisted (see nuncio/server.py's

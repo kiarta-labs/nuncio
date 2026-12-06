@@ -351,7 +351,7 @@ _INPUT_CAP = 200_000
 _TRUNCATION_MARKER = "…«TRUNCATED:redactor-input-cap»"
 
 
-def redact(text):
+def redact(text, spare=None):
     """Strip secrets from `text`. Returns (redacted_text, findings).
 
     Used on BOTH planes. Does NOT touch identifiers (IPs/hostnames) — the
@@ -379,6 +379,9 @@ def redact(text):
         tok = m.group(0)
         if not _looks_secret(tok):
             return tok
+        if spare and tok in spare:
+            counts["entropy_spared"] = counts.get("entropy_spared", 0) + 1
+            return tok
         if _is_allowlisted(tok):
             counts["entropy_exempt"] = counts.get("entropy_exempt", 0) + 1
             return tok
@@ -395,7 +398,7 @@ def redact(text):
 # it must not inflate any "redaction_count" tally (the dashboard's "Redaction
 # findings" stat). `input_truncated` records an input-length event, not a
 # secret removed. Both still appear in `findings` for audit/logging.
-_NON_REDACTION_FINDING_TYPES = frozenset({"entropy_exempt", "input_truncated"})
+_NON_REDACTION_FINDING_TYPES = frozenset({"entropy_exempt", "entropy_spared", "input_truncated"})
 
 
 def count_redactions(findings):
@@ -569,3 +572,35 @@ def scrub_for_assist_plane(text):
 
     findings = tuple({"type": t, "count": c} for t, c in counts.items())
     return ScrubbedPayload(text=text, findings=findings)
+
+
+# Structural identifiers of a rule-based alert (the rule name, the resolved
+# host/unit) are names, not secrets, but long mixed-case names trip the
+# entropy backstop and vanish from titles and summaries. Only WHOLE field
+# values of an alert whose service is declared a rule name are spared, only
+# when they look like an identifier (no whitespace, bounded length), and only
+# from the entropy heuristic -- named secret rules always run first.
+_IDENTIFIER_FIELDS = ("service", "host", "unit")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._:@/\-]{1,128}$")
+
+
+def structural_identifiers(alert):
+    """Frozenset of identifier strings to spare from the entropy backstop.
+    Empty unless `alert["service_role"] == "rule"`. Never raises."""
+    try:
+        if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+            return frozenset()
+        from nuncio.model import is_unexpanded_placeholder
+        out = set()
+        for field in _IDENTIFIER_FIELDS:
+            value = alert.get(field)
+            if not isinstance(value, str):
+                continue
+            value = value.strip()
+            if not value or is_unexpanded_placeholder(value):
+                continue
+            if _IDENTIFIER_RE.match(value) and _ENTROPY_TOKEN.fullmatch(value):
+                out.add(value)
+        return frozenset(out)
+    except Exception:
+        return frozenset()
