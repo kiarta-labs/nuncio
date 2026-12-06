@@ -772,3 +772,32 @@ def test_cooldown_counts_split_firing_and_ok_inside_the_window(tmp_path):
         assert s.cooldown_counts("none", 0) == (0, 0)
     finally:
         s.close()
+
+
+def test_persist_stores_episode_and_get_meta_returns_it(store):
+    store.persist("k1", "p", source="openobserve", episode="example-rule/app-errors")
+    assert store.get_meta("k1")["episode"] == "example-rule/app-errors"
+
+
+def test_get_meta_episode_is_none_when_not_given(store):
+    store.persist("k1", "p", source="grafana")
+    assert store.get_meta("k1")["episode"] is None
+
+
+def test_reopening_pre_episode_db_gets_the_column_and_keeps_rows(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE alerts")
+    conn.execute(
+        "CREATE TABLE alerts (key TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL, "
+        "seq INTEGER, created_at REAL, bundle TEXT, delivery_mode TEXT, raw_first_fired INTEGER DEFAULT 0)")
+    conn.execute("INSERT INTO alerts (key, payload, status, seq, created_at) VALUES ('old','p','received',1,1.0)")
+    conn.commit()
+    conn.close()
+    s = Store(path)
+    assert s.get_meta("old")["episode"] is None
+    assert s.persist("new", "p", episode="e1") is True
+    assert s.get_meta("new")["episode"] == "e1"
+    s.close()

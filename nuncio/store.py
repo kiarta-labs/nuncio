@@ -64,6 +64,9 @@ class Store:
                                     # metadata; NULL when the sender supplied none
         "short_code": "TEXT",       # 6-char public link code -- persist-time; NULL
                                     # for pre-0.8.3 rows (long /alert/<key> fallback)
+        "episode": "TEXT",          # stable episode identity (firing and its resolve
+                                    # share it) -- persist-time; NULL when the source
+                                    # declares none or for pre-0.9.0 rows
     }
     # record_stats() may only ever touch the ones NOT already set at
     # persist() time (source/category/severity/fingerprint/host/service/
@@ -72,7 +75,7 @@ class Store:
     _RECORD_STATS_FIELDS = tuple(
         c for c in _STATS_COLUMNS
         if c not in ("source", "category", "severity", "fingerprint", "host", "service",
-                     "cooldown_key", "tier", "short_code")
+                     "cooldown_key", "tier", "short_code", "episode")
     )
 
     def __init__(self, path, clock=time.time):
@@ -187,16 +190,16 @@ class Store:
 
     def get_meta(self, key):
         """Subject metadata recorded at ingest -- {tier, host, service,
-        source, category, fingerprint} (missing values are None) -- for the
+        source, category, fingerprint, episode} (missing values are None) -- for the
         raw/drain delivery paths that have no live alert dict. Empty dict
         for an unknown key."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT tier, host, service, source, category, fingerprint "
+                "SELECT tier, host, service, source, category, fingerprint, episode "
                 "FROM alerts WHERE key = ?", (key,)).fetchone()
         if not row:
             return {}
-        return dict(zip(("tier", "host", "service", "source", "category", "fingerprint"), row))
+        return dict(zip(("tier", "host", "service", "source", "category", "fingerprint", "episode"), row))
 
     def get_created_at(self, key):
         """Wall-clock persist() time for `key`, or None if unknown -- used by
@@ -326,7 +329,8 @@ class Store:
         return dict(zip(cols, row)) if row else None
 
     def persist(self, key, payload, mode=None, source=None, category=None, severity=None,
-                fingerprint=None, host=None, service=None, cooldown_key=None, tier=None):
+                fingerprint=None, host=None, service=None, cooldown_key=None, tier=None,
+                episode=None):
         """Persist a new alert. Returns True if newly stored, False if the key
         already exists (duplicate — original is left untouched). `mode` is
         the NUNCIO_MODE active at ingest time, recorded for dashboard/audit
@@ -348,11 +352,11 @@ class Store:
                     cur = self._conn.execute(
                         "INSERT INTO alerts "
                         "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
-                        " fingerprint, host, service, cooldown_key, tier, short_code) "
-                        "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        " fingerprint, host, service, cooldown_key, tier, episode, short_code) "
+                        "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(key) DO NOTHING",
                         (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category,
-                         severity, fingerprint, host, service, cooldown_key, tier, short_code),
+                         severity, fingerprint, host, service, cooldown_key, tier, episode, short_code),
                     )
                     self._conn.commit()
                     return cur.rowcount == 1
@@ -365,11 +369,11 @@ class Store:
             cur = self._conn.execute(
                 "INSERT INTO alerts "
                 "(key, payload, status, seq, created_at, delivery_mode, source, category, severity, "
-                " fingerprint, host, service, cooldown_key, tier, short_code) "
+                " fingerprint, host, service, cooldown_key, tier, episode, short_code) "
                 "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM alerts), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
                 "ON CONFLICT(key) DO NOTHING",
                 (key, payload, _STATUS_RECEIVED, self._clock(), mode, source, category, severity,
-                 fingerprint, host, service, cooldown_key, tier),
+                 fingerprint, host, service, cooldown_key, tier, episode),
             )
             self._conn.commit()
             return cur.rowcount == 1

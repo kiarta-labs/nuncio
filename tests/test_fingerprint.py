@@ -172,3 +172,10 @@ def test_hostless_without_service_unchanged_and_never_raises():
     want = hashlib.sha1(f"s|-|{signature(a)}".encode()).hexdigest()[:16]
     assert fingerprint(a) == want
     assert fingerprint({"host": None, "service": object(), "output": "x"}) is None or True
+
+
+def test_dash_empty_and_missing_host_fingerprint_identically():
+    base = {"source": "x", "service": "svc", "output": "boom"}
+    fps = {fingerprint(dict(base, host=h)) for h in ("-", "", None)}
+    fps.add(fingerprint(base))
+    assert len(fps) == 1 and None not in fps

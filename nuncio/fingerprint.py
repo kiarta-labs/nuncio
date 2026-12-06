@@ -86,7 +86,7 @@ def fingerprint(alert) -> "str | None":
         if real_host(host) is None and service:
             # No real host to anchor on: distinct services must not share one
             # recurrence identity.
-            basis = f"{source}|{host}|svc={service}|{sig}"
+            basis = f"{source}|{real_host(host) or ''}|svc={service}|{sig}"
         else:
             basis = f"{source}|{host}|{sig}"
         return hashlib.sha1(basis.encode("utf-8", errors="ignore")).hexdigest()[:16]

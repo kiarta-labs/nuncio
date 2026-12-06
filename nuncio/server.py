@@ -585,6 +585,8 @@ class App:
                                             category=category, severity=severity,
                                             fingerprint=fp, host=host,
                                             service=service, tier=tier,
+                                            episode=(pa.alert.get("episode") or None)
+                                            if isinstance(pa.alert, dict) else None,
                                             cooldown_key=self._cooldown_key(
                                                 source_name, getattr(pa, "identity", "")))  # fsync'd before we return
             except Exception:

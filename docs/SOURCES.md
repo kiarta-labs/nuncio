@@ -24,8 +24,8 @@ class MySource(SourceAdapter):
         May return more than one (Alertmanager and Grafana both batch
         multiple alerts in a single webhook call).
 
-        Raise ValueError on unparseable input -- the server turns that
-        into an HTTP 400.
+        Raise ValueError on unparseable input -- the server then delivers
+        the original body verbatim as an `[UNPARSEABLE]` alert (see below).
         """
         return [{
             "host": payload["host"],
@@ -35,6 +35,10 @@ class MySource(SourceAdapter):
             "timestamp": payload["time"],
         }]
 ```
+
+### Malformed input
+
+A body that cannot be turned into alerts is never dropped. When the body is not valid JSON (after one lenient retry that tolerates raw control characters inside strings), is valid JSON but not an object, or `parse()` raises `ValueError`, Nuncio persists it and delivers it verbatim, prefixed `[UNPARSEABLE] <source> payload (<reason>)`. Alert name, host, tier, severity and lifecycle status are salvaged from the text with a conservative pattern match when they are present, so a tier-routed channel still gets it and a resolved status is shown as `ok`. The HTTP status is `200` once the body is stored, so a sender that retries on errors does not double-deliver; a storage failure returns `500`. The body is never sent to the LLM. Authentication, an unknown source (`404`) and an empty or oversized body (`400`) behave as before. Because of this, a test payload that an adapter rejects (an empty Grafana `alerts` list, for example) now produces a visible `[UNPARSEABLE]` alert instead of an error response.
 
 ## Canonical alert fields
 
@@ -47,6 +51,10 @@ class MySource(SourceAdapter):
 | `timestamp` | str | The tool's own timestamp for the event. |
 
 An adapter may also set an optional `tier` (a raw string): the routing tier the sender chose. Nuncio validates and normalizes it at ingest, applies the `?tier=` URL value and the configured default when it is absent, and replaces it with the final value (`""` for none). The built-in adapters read it from: generic `tier` field, Grafana and Alertmanager per-alert `labels.tier`, OpenObserve a top-level `tier` field (add it to the destination template), CheckMK nothing (use `?tier=` on the ingest URL; with the bundled notification plugin, put the query on parameter 1, e.g. `http://nuncio:8095?tier=p2`, and it is passed to `/ingest/checkmk` on both the normal path and the spool drain). See "Routing tiers" in [CONFIGURATION.md](CONFIGURATION.md).
+
+An adapter may set `service_role = "rule"` to say that `service` holds a rule or alert name rather than a workload. Nuncio then does not treat the name as a container or unit when choosing evidence collectors, resolving units or querying logs, and it builds the notification title from the unit or host instead. Absent, `service` keeps its usual meaning. Only the OpenObserve adapter sets it.
+
+An adapter that reads a field the sender templated should skip values that are still an unexpanded placeholder such as `{alert_name}` or `{message:200}` (`nuncio.model.is_unexpanded_placeholder` tests for one). The built-in OpenObserve and generic adapters treat such a value as absent.
 
 Non-string values in these fields are coerced to a JSON string representation at parse time — return strings directly where you can, but a stray int/dict won't break anything downstream.
 
@@ -77,12 +85,36 @@ Beyond the five base fields above, an adapter may also set any of the following 
 | `groups` | Host/service group or tag membership. |
 | `address` | The host's address/alias. |
 | `recurrence` | A note that this is a repeat notification of the same problem. |
-| `value` | The evaluated value/threshold that triggered the alert. |
+| `value` | The OBSERVED value that triggered the alert (for example `count=3`). |
+| `threshold` | The condition or threshold text the value is compared with (for example `>= 10`). |
 | `links` | Related URLs — runbook, dashboard, panel. |
 
 This is a fixed allowlist (see `nuncio/prompt.py`'s `_EXTRA_FIELD_SPECS`) — it's the boundary that keeps arbitrary adapter- or ingest-supplied keys from reaching the LLM as free-form prompt text. Setting a key outside this list on your alert dict has no effect; it's silently dropped when the prompt is assembled. Each field is length-capped and treated as data, not instructions, exactly like the base fields — see [`CONFIGURATION.md`](CONFIGURATION.md#extra-field-enrichment) for the caps and the built-in CheckMK/Grafana/OpenObserve adapters for worked examples of populating them from a native payload.
 
 `parse()` must be pure: no I/O, no wall clock. Use timestamps from the payload itself. (The `generic` adapter is the one documented, narrow exception, because it has to cope with payloads that provide no timestamp at all — see `nuncio/sources/generic.py`.)
+
+## OpenObserve
+
+OpenObserve destinations post whatever JSON template you write. This body lines up with the adapter's field names:
+
+```
+{"alert_name":"{alert_name}","stream":"{stream_name}","org_name":"{org_name}",
+ "status":"{alert_status}","severity":"warning","tier":"",
+ "start_time":"{alert_start_time}","end_time":"{alert_end_time}",
+ "message":"{alert_description}","condition":"{alert_operator} {alert_threshold}",
+ "count":"{alert_count}","agg_value":"{alert_agg_value}",
+ "rows":{rows:5},"url":"{alert_url}",
+ "unit":"{container_name}","host":"{hostname}"}
+```
+
+Things to know:
+
+- **Recoveries.** Enable recovery notifications on the rule. A `status` of `resolved`, `ok` or `recovered` becomes severity `ok` whatever the template's `severity` says. Its store key is the firing's key plus `/resolved`, so the two never collide; both share the same identity `<alert_name>/<stream>`.
+- **Observed value vs threshold.** `count` and `agg_value` populate `value`; `condition` populates `threshold`. The notification title shows the observed count (`×3`) and never the threshold.
+- **No JSON escaping.** OpenObserve substitutes `{alert_*}` values without escaping them, so a description containing a double quote makes the body invalid JSON. Nuncio delivers such a body as an `[UNPARSEABLE]` alert with the rule name and tier salvaged. Truncation such as `{rows:5}` works; `{alert_description:N}` does not.
+- **Rows** (`rows`, `result` or `records`, a JSON list of strings or one newline-separated string) are rendered as at most 10 lines of 300 characters in the delivered text and passed to the analysis.
+- **Absent columns.** A rule-specific column the rule does not select stays as the literal `{name}`; it is treated as absent. `unit` and `host` accept comma-separated lists: one distinct value is used, several are listed in the text only.
+- **Times** arrive as ISO strings or epoch microseconds.
 
 ## Registering it
 
