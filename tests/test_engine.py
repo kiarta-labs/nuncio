@@ -2475,7 +2475,7 @@ def test_rule_service_survives_entropy_backstop_other_token_redacted(store):
     assert _SPARE_SVC in detail and _OTHER_TOKEN not in detail
 
 
-def test_non_rule_alert_gets_no_sparing(store):
+def test_non_rule_alert_spares_identifiers(store):
     alert = _spare_alert()
     alert.pop("service_role")
     raw = f"{_SPARE_SVC} / CRIT"
@@ -2483,9 +2483,9 @@ def test_non_rule_alert_gets_no_sparing(store):
     llm = FakeLLM([("ok", VALID)])
     dlv = FakeDelivery()
     make_engine(store, llm, dlv, FakeClock()).process("k1", alert, raw)
-    assert _SPARE_SVC not in str(llm.calls[0])
+    assert _SPARE_SVC in str(llm.calls[0])
     # (the deterministic "Affected:" header is built from the alert fields, as before)
-    assert _SPARE_SVC not in dlv.sent[0].detail.split("--- Raw alert:")[1]
+    assert _SPARE_SVC in dlv.sent[0].detail.split("--- Raw alert:")[1]
 
 
 def test_spare_computation_failure_falls_back_to_full_redaction(store, monkeypatch):

@@ -105,6 +105,7 @@ _SCHEMA = {
     "NUNCIO_APPRISE_TIER_TAG": ("false", str),  # send the tier as the Apprise tag
     "NUNCIO_APPRISE_FALLBACK_TAG": ("", str),   # tag for the never-lose retry
     "NUNCIO_APPRISE_TEMPLATE": ("false", str),  # send group/subtitle/click/id
+    "NUNCIO_BRIEF_TITLE_CLAUSE": ("false", str),  # generic brief title: append the model's issue clause
     "NUNCIO_TIER_DEFAULT": ("", str),
     "NUNCIO_TIER_RECOVERY": ("", str),
     "NUNCIO_TIER_CHANNELS": ("", str),          # JSON {tier: [channel, ...]}
@@ -357,6 +358,9 @@ UI_EDITABLE = {
                                      label="Generic webhook body template"),
     "NUNCIO_DELIVERY_TITLE": _spec("NUNCIO_DELIVERY_TITLE", category="live", type="str", group="delivery",
                                    label="Notification title prefix"),
+    "NUNCIO_BRIEF_TITLE_CLAUSE": _spec("NUNCIO_BRIEF_TITLE_CLAUSE", category="config", type="bool",
+                                       group="delivery", label="Brief title issue clause",
+                                       help="Append the model's issue clause to the brief title for a confident problem alert from a non-rule source. Off by default; the rule-role title always uses the clause."),
     "NUNCIO_EMAIL_SMTP_HOST": _spec("NUNCIO_EMAIL_SMTP_HOST", category="live", type="str", group="delivery",
                                     label="Email SMTP host"),
     "NUNCIO_EMAIL_SMTP_PORT": _spec("NUNCIO_EMAIL_SMTP_PORT", category="live", type="int", min=1, max=65535,
@@ -1354,6 +1358,7 @@ class Settings:
         self.apprise_format = _fmt
         self.apprise_tier_tag = str(self.NUNCIO_APPRISE_TIER_TAG).strip().lower() in _TRUTHY
         self.apprise_template = str(self.NUNCIO_APPRISE_TEMPLATE).strip().lower() in _TRUTHY
+        self.brief_title_clause = str(self.NUNCIO_BRIEF_TITLE_CLAUSE).strip().lower() in _TRUTHY
         self.public_url = str(self.NUNCIO_PUBLIC_URL or "").strip().rstrip("/")
         if self.public_url and not self.public_url.lower().startswith(("http://", "https://")):
             raise ConfigError(f"NUNCIO_PUBLIC_URL={self.NUNCIO_PUBLIC_URL!r} must be an http(s) URL")
@@ -2480,6 +2485,7 @@ def build_app(settings=None, clock=None):
     email_max_bytes=settings.NUNCIO_EMAIL_MAX_BYTES,
         assist=assist,
         enrich_format=settings.NUNCIO_ENRICH_FORMAT,
+        brief_title_clause=settings.brief_title_clause,
         depth=settings.NUNCIO_ENRICH_DEPTH, full_budget_s=settings.effective_full_budget_s,
         flap_threshold=settings.NUNCIO_FLAP_THRESHOLD,
         flap_window_s=settings.NUNCIO_FLAP_WINDOW_S,

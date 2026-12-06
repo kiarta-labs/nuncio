@@ -1,5 +1,6 @@
-"""Title rule for alerts whose `service` is a rule name (service_role=rule);
-every other title must stay byte-identical."""
+"""Title rule for rule-role alerts, and the generic clause path: a confident
+problem appends the model's issue clause to the fixed entity; every other
+generic title stays byte-identical to the legacy composition."""
 from nuncio.envelope import (
     best_display_name, build_brief_title, format_metric, title_subject,
 )
@@ -102,3 +103,58 @@ def test_non_rule_titles_byte_identical_to_legacy():
     assert build_brief_title("ok", "", "db-primary", value="12") == "\u2705 db-primary"
     assert build_brief_title("critical", "", "", entity="host01/db",
                              summary="Interface down. more") == "\u2757 host01/db"
+
+
+def test_non_rule_clause_appended():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="Upstream timed out after three retries.")
+    assert t.startswith(f"{B} web-1 \u2014 Upstream timed out")
+    assert len(t) <= 60
+
+
+def test_non_rule_low_value_clause_dropped():
+    assert build_brief_title("critical", "web-1", "nginx",
+                             clause="Insufficient signal.") == f"{B} web-1 \u2014 nginx"
+
+
+def test_non_rule_threshold_clause_dropped():
+    assert build_brief_title("critical", "web-1", "nginx",
+                             clause="More than 5 errors seen", threshold=">= 5") == \
+        f"{B} web-1 \u2014 nginx"
+
+
+def test_non_rule_other_number_kept():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="Gave up after 4 retries", threshold=">= 5")
+    assert "4 retries" in t
+
+
+def test_non_rule_recovery_ignores_clause():
+    assert build_brief_title("ok", "web-1", "nginx",
+                             clause="Something broke.") == f"{OK} web-1 \u2014 nginx"
+
+
+def test_non_rule_control_chars_stripped():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="bad\x07 thing\x1b[0m")
+    assert "\x07" not in t and "\x1b" not in t
+
+
+def test_non_rule_clause_truncated_to_60():
+    t = build_brief_title("critical", "web-1", "nginx", clause="x " * 80)
+    assert len(t) <= 60
+
+
+def test_non_rule_clause_equal_to_service_dropped():
+    assert build_brief_title("critical", "web-1", "nginx",
+                             clause="nginx") == f"{B} web-1 \u2014 nginx"
+
+
+def test_non_rule_no_host_keeps_service():
+    assert build_brief_title("critical", "", "db-primary", clause="Disk full.") == \
+        f"{B} db-primary \u2014 Disk full"
+
+
+def test_non_rule_no_host_no_service_uses_alert_entity():
+    assert build_brief_title("critical", "", "", clause="Disk full.") == \
+        f"{B} alert \u2014 Disk full"
