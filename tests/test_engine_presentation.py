@@ -229,10 +229,35 @@ def test_raw_path_uses_rule_title_without_clause(store):
     assert d.sent[0].episode == "app-errors/syslog"
 
 
-def test_non_rule_alert_title_unchanged_with_confidence(store):
-    eng, d = make(store, _StructLLM(_structured(0.9)))
+def test_non_rule_alert_title_uses_confident_clause(store):
+    eng, d = make(store, _StructLLM(_structured(0.9)), brief_title_clause=True)
     key = "grafana:abc/firing/9"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 Reindex job failed three times"
     assert d.sent[0].episode == ""
+
+
+def test_non_rule_alert_title_legacy_by_default(store):
+    eng, d = make(store, _StructLLM(_structured(0.9)))
+    key = "grafana:abc/firing/12"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
+
+
+def test_non_rule_alert_title_keeps_legacy_when_unsure(store):
+    eng, d = make(store, _StructLLM(_structured(0.3)), brief_title_clause=True)
+    key = "grafana:abc/firing/10"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
+
+
+def test_non_rule_alert_title_keeps_legacy_on_recovery(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    eng, d = make(store, _StructLLM(_structured(0.9)), brief_title_clause=True)
+    key = "grafana:abc/resolved/11"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2705 web-1 \u2014 nginx"

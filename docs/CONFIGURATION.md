@@ -116,6 +116,7 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 |---|---|---|
 | `NUNCIO_DELIVERY` | `stdout` | Comma-separated adapter names to fan out to: `stdout`, `apprise`, `ntfy`, `telegram`, `slack`, `webhook`, `email`. |
 | `NUNCIO_DELIVERY_TITLE` | `Nuncio alert` | Deprecated/unused as of v0.3.0 -- titles are now built from each alert's headline (`nuncio.envelope.build_headline`). Kept settable, never consulted. |
+| `NUNCIO_BRIEF_TITLE_CLAUSE` | `false` | Append the model's issue clause to the brief title for a confident problem alert from a non-rule source. Off by default; the rule-role title always uses the clause. |
 | `NUNCIO_APPRISE_URL` | `""` | Apprise gateway notify URL (`/notify/<key>`, optionally `?tag=<tag>`). Don't embed credentials; use the two settings below. |
 | `NUNCIO_APPRISE_USER` | `""` | Apprise API login user, sent as HTTP Basic auth, for an API that requires a login. |
 | `NUNCIO_APPRISE_PASSWORD` | `""` | Apprise API login password. |
@@ -255,7 +256,7 @@ The work queue is severity-prioritized (critical first, then warning/unknown, in
 ### Evidence windows and spared identifiers
 
 - **Log window.** The recent-log and kernel collectors look back 900 seconds by default. When the alert carries a start time, the window is widened to reach back to it plus a small margin, up to a cap of 2 hours; it never shrinks below 900 seconds. The start time is only used when it is epoch digits (seconds, milliseconds, microseconds or nanoseconds) or an ISO timestamp with an explicit `Z` or offset; a naive timestamp such as `2026-12-01 10:00:00` gets the default window.
-- **Spared identifiers.** For alerts whose service is a rule name (OpenObserve), the whole host, service and unit values are exempted from the high-entropy backstop of the redactor, so a long rule or container name is not rewritten to a placeholder. Only the entropy heuristic is affected: named secret patterns still apply, and nothing else in the text is spared. For other sources use `NUNCIO_REDACT_ALLOW_KEYWORDS`.
+- **Spared identifiers.** For every alert, the whole host, service, unit and endpoint values are exempted from the high-entropy backstop of the redactor, so a long rule, container or endpoint name is not rewritten to a placeholder. Only the entropy heuristic is affected: named secret patterns still apply, and nothing else in the text is spared. `NUNCIO_REDACT_ALLOW_KEYWORDS` remains the extra allowlist for identifiers that are not one of those four fields.
 - **Fingerprints.** For an alert with no real host (`-`, empty or missing, all treated alike) the service name is part of the recurrence fingerprint, so two different rules no longer share one recurrence count. Upgrading changes the fingerprint of such alerts once: their recurrence, flap and similar-past history starts over.
 
 ### Correlation model

@@ -218,6 +218,7 @@ class Engine:
                   fingerprint_window_s=172800, evidence_max_bytes=32000,
                  email_max_bytes=100000,
                  assist=None, enrich_format="auto",
+                 brief_title_clause=False,
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
@@ -307,6 +308,11 @@ class Engine:
         # `self.llm._json_object_supported`, read/written by `_enrich`);
         # "text" never attempts it. See VALID_ENRICH_FORMATS above.
         self.enrich_format = enrich_format
+        # NUNCIO_BRIEF_TITLE_CLAUSE: opt-in generic brief-title clause. The
+        # rule-role title always uses the clause; this flag only extends it to
+        # non-rule sources, so the default stays byte-identical to the legacy
+        # title for every other alert.
+        self.brief_title_clause = bool(brief_title_clause)
         # Phase B: NUNCIO_ENRICH_DEPTH ("full" default, "low" opt-out) +
         # NUNCIO_FULL_BUDGET_S (informational here -- the actual budget a
         # full-depth alert runs under is baked into the `Deadline` object
@@ -887,13 +893,13 @@ class Engine:
         except Exception:
             return ""
 
-    @staticmethod
-    def _title_kwargs(alert, enrichment, severity, confidence):
-        """build_envelope kwargs for the rule-role title (empty for every
-        other alert, leaving its title untouched). The clause is the first
-        enrichment line, used only for a problem the model is confident in."""
+    def _title_kwargs(self, alert, enrichment, severity, confidence):
+        """build_envelope kwargs for the title clause. The clause is the first
+        enrichment line, used only for a problem the model is confident in.
+        Rule alerts always get it; every other alert gets it only when
+        `brief_title_clause` is enabled (off by default)."""
         try:
-            if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+            if not isinstance(alert, dict):
                 return {}
             clause = ""
             if (confidence is not None and confidence >= _TITLE_CLAUSE_MIN_CONFIDENCE
@@ -902,8 +908,13 @@ class Engine:
                     if line.strip():
                         clause = line.strip()
                         break
-            return {"title_rule": True, "title_subject": title_subject(alert),
-                    "title_clause": clause, "threshold": str(alert.get("threshold") or "")}
+            kwargs = {"title_clause": clause,
+                      "threshold": str(alert.get("threshold") or "")}
+            if alert.get("service_role") == "rule":
+                kwargs.update({"title_rule": True, "title_subject": title_subject(alert)})
+            elif not self.brief_title_clause:
+                kwargs["title_clause"] = ""
+            return kwargs
         except Exception:
             return {}
 

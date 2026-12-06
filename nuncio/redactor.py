@@ -577,18 +577,19 @@ def scrub_for_assist_plane(text):
 # Structural identifiers of a rule-based alert (the rule name, the resolved
 # host/unit) are names, not secrets, but long mixed-case names trip the
 # entropy backstop and vanish from titles and summaries. Only WHOLE field
-# values of an alert whose service is declared a rule name are spared, only
-# when they look like an identifier (no whitespace, bounded length), and only
-# from the entropy heuristic -- named secret rules always run first.
-_IDENTIFIER_FIELDS = ("service", "host", "unit")
+# values of any alert are spared, only when they look like an identifier (no
+# whitespace, bounded length), and only from the entropy heuristic -- named
+# secret rules always run first.
+_IDENTIFIER_FIELDS = ("service", "host", "unit", "endpoint")
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._:@/\-]{1,128}$")
 
 
 def structural_identifiers(alert):
     """Frozenset of identifier strings to spare from the entropy backstop.
-    Empty unless `alert["service_role"] == "rule"`. Never raises."""
+    Applies to every alert (not just rule-role ones), and only to whole-value
+    identifiers that look like a token. Never raises."""
     try:
-        if not isinstance(alert, dict) or alert.get("service_role") != "rule":
+        if not isinstance(alert, dict):
             return frozenset()
         from nuncio.model import is_unexpanded_placeholder
         out = set()

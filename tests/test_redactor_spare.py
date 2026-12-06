@@ -1,7 +1,7 @@
 """Sparing an alert's own structural identifiers from the entropy backstop.
 
-Only whole-value identifiers of a rule-role alert are spared, and only from
-the high-entropy heuristic -- never from named secret rules."""
+Whole-value identifiers of every alert are spared, and only from the
+high-entropy heuristic -- never from named secret rules."""
 from nuncio.redactor import redact, structural_identifiers, count_redactions
 
 NAME = "Svc-Prod9_Web-Node42xQ"  # mixed classes, long: trips the entropy backstop
@@ -39,9 +39,14 @@ def test_named_rule_wins_over_spare():
     assert NAME not in out
 
 
-def test_non_rule_alert_spares_nothing():
+def test_non_rule_alert_spares_identifiers():
     alert = {"service": NAME, "host": "-"}
-    assert structural_identifiers(alert) == frozenset()
+    assert NAME in structural_identifiers(alert)
+
+
+def test_endpoint_spared():
+    alert = {"service": "svc", "host": "h", "endpoint": "web_Node42-xQz9Prod_A"}
+    assert "web_Node42-xQz9Prod_A" in structural_identifiers(alert)
 
 
 def test_unit_and_host_spared_whole_values_only():
