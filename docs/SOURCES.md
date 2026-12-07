@@ -10,6 +10,10 @@ Nuncio ships adapters for CheckMK, Grafana, Prometheus Alertmanager, and OpenObs
 
 Declare one when the same unresolved problem reaches Nuncio more than once under different event keys. OpenObserve is the canonical case: its payload carries the evaluation's query-window start, so the idempotency key `openobserve:<alert_name>/<stream>/<start_time>` changes on every re-evaluation and can never dedupe. Its identity is therefore `<alert_name>/<stream>`. Include a per-event component (a timestamp, a sequence, the raw payload) and the cooldown degenerates to no-op — that is the bug, not the fix. Delimiters in the value are fine: identity is only ever compared verbatim against itself (within the same source), never parsed.
 
+### The optional `episode` (recovery title reuse)
+
+`ParsedAlert.episode` is a second, separate optional identity: the firing and its resolve share it, and Nuncio uses it to give the recovery the problem's title. It does **not** participate in the repeat cooldown. Built-in adapters set it from the source's native identity — OpenObserve falls back to `identity`, Grafana/Alertmanager use the webhook `fingerprint`, CheckMK uses `NOTIFY_SERVICEPROBLEMID`/`NOTIFY_HOSTPROBLEMID` plus host/service. Empty means no recovery-title reuse; the model title/seed is the fallback. Do not put a per-event component in it.
+
 ## The interface
 
 ```python

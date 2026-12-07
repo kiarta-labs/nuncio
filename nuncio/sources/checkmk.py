@@ -320,6 +320,11 @@ def parse_notification(notify, source="checkmk"):
     # never here. Must not touch host/service/state/output/timestamp above.
     _populate_extras(notify, alert, is_service=_is_service(notify))
 
+    # CheckMK's problem id is stable for the life of one problem, so it is
+    # the recovery-title episode key (host/service included to keep it
+    # self-describing and collision-free across checks).
+    
+
     # CheckMK's own plugin always forwards str NOTIFY_* env vars, but this
     # endpoint accepts arbitrary JSON -- coerce defensively (see
     # SourceAdapter._coerce_str_fields) so a non-string field can't reach the
@@ -339,6 +344,16 @@ def parse_notification(notify, source="checkmk"):
     return derive_key(notify, source), alert, raw_text
 
 
+def _episode_identity(notify):
+    """The recovery-title identity: host/service/problem-id. Empty when the
+    notification has no expanded problem id (no recovery reuse then)."""
+    host = notify.get("NOTIFY_HOSTNAME", "-")
+    service = _get(notify, "NOTIFY_SERVICEDESC") if _is_service(notify) else None
+    pid = _get(notify, "NOTIFY_SERVICEPROBLEMID" if service
+               else "NOTIFY_HOSTPROBLEMID")
+    return f"{host}/{service or '-'}/{pid}" if pid else ""
+
+
 @register
 class CheckMK(SourceAdapter):
     name = "checkmk"
@@ -347,4 +362,5 @@ class CheckMK(SourceAdapter):
         if not isinstance(payload, dict):
             raise ValueError("checkmk payload must be a JSON object of NOTIFY_* fields")
         key, alert, raw_text = parse_notification(payload, source=self.name)
-        return [ParsedAlert(key=key, alert=alert, raw_text=raw_text)]
+        return [ParsedAlert(key=key, alert=alert, raw_text=raw_text,
+                            episode=_episode_identity(payload))]

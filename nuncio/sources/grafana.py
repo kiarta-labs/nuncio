@@ -102,7 +102,9 @@ class Grafana(SourceAdapter):
                 raw = (f"[{status.upper()}] {host}"
                        + (f" / {service}" if service else "")
                        + f" — {output or '(no summary)'}")
-                out.append(ParsedAlert(key=key, alert=alert, raw_text=raw))
+                out.append(ParsedAlert(
+                    key=key, alert=alert, raw_text=raw,
+                    episode=str(fp) if fp and str(fp) != "0" else ""))
             except Exception:
                 out.append(self._fallback_parsed_alert(a, i))
         return out

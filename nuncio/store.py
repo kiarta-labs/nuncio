@@ -67,6 +67,9 @@ class Store:
         "episode": "TEXT",          # stable episode identity (firing and its resolve
                                     # share it) -- persist-time; NULL when the source
                                     # declares none or for pre-0.9.0 rows
+        "brief_title": "TEXT",      # the issue phrase used for the brief title
+                                    # (no emoji/entity) -- delivery-time; lets a
+                                    # recovery reuse the problem's title
     }
     # record_stats() may only ever touch the ones NOT already set at
     # persist() time (source/category/severity/fingerprint/host/service/
@@ -75,7 +78,7 @@ class Store:
     _RECORD_STATS_FIELDS = tuple(
         c for c in _STATS_COLUMNS
         if c not in ("source", "category", "severity", "fingerprint", "host", "service",
-                     "cooldown_key", "tier", "short_code", "episode")
+                     "cooldown_key", "tier", "short_code", "episode", "brief_title")
     )
 
     def __init__(self, path, clock=time.time):
@@ -126,6 +129,8 @@ class Store:
         # index for the repeat cooldown's clock lookup (cooldown_last) -- also
         # after the migration loop, for the same reason as idx_alerts_fp.
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_cooldown ON alerts(cooldown_key)")
+        # recovery-title lookup: the latest problem sharing an episode identity
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_episode ON alerts(episode)")
         # Public short-link code: unique when present, NULL allowed for rows
         # persisted before the column existed (they keep the long /alert URL).
         self._conn.execute(
@@ -263,7 +268,7 @@ class Store:
         "severity", "fingerprint", "outcome", "fail_stage", "latency_ms", "llm_ms",
         "tokens_in", "tokens_out", "redaction_count", "bundle_bytes",
         "delivery_mode", "raw_first_fired", "assist_status", "host", "service",
-        "enrich_format", "cooldown_key", "tier",
+        "enrich_format", "cooldown_key", "tier", "brief_title",
     )
 
     def status_counts(self):
@@ -551,6 +556,42 @@ class Store:
                 (fp, now - window_s, now, CANARY_PREFIX + "%"),
             ).fetchall()
         return [(r[0], r[1]) for r in rows]
+
+    def set_brief_title(self, key, title):
+        """Record the issue phrase used for this row's brief title (no
+        emoji/entity). Best-effort: the caller wraps store failures so they
+        can never block delivery. Empty values are stored as NULL."""
+        title = str(title or "").strip() or None
+        with self._lock:
+            self._conn.execute(
+                "UPDATE alerts SET brief_title = ? WHERE key = ?", (title, key))
+            self._conn.commit()
+
+    def get_episode_title(self, episode, source, window_s=172800, before=None):
+        """The newest delivered problem's brief-title phrase for `episode`,
+        or "". Used to give a recovery the same issue context as its firing;
+        `severity <> 'ok'` excludes recoveries, and the window bounds stale
+        reuse. Never raises to the caller's control flow -- an empty result
+        simply means the model/seed fallback is used."""
+        try:
+            episode = str(episode or "").strip()
+            source = str(source or "").strip()
+            if not episode or not source:
+                return ""
+            now = self._clock() if before is None else before
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT brief_title FROM alerts "
+                    "WHERE episode = ? AND source = ? AND severity <> 'ok' "
+                    "AND outcome IN ('enriched', 'raw') "
+                    "AND brief_title IS NOT NULL AND brief_title <> '' "
+                    "AND created_at < ? AND created_at >= ? "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (episode, source, now, now - float(window_s)),
+                ).fetchone()
+            return str(row[0]) if row and row[0] else ""
+        except Exception:
+            return ""
 
     def cooldown_last(self, cooldown_key, exclude_key=None):
         """created_at of the NEWEST cell sharing the repeat-cooldown identity

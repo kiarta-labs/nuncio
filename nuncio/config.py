@@ -113,6 +113,7 @@ _SCHEMA = {
     "NUNCIO_BRIEF_TITLE_MAX_WORDS": (0, int),
     "NUNCIO_BRIEF_TITLE_STRIP_BEFORE": ("", str),
     "NUNCIO_BRIEF_TITLE_STRIP_AFTER": ("", str),
+    "NUNCIO_BRIEF_RECOVERY_REUSE": ("true", str),
     "NUNCIO_BRIEF_BODY_MAX_CHARS": (240, int),
     "NUNCIO_BRIEF_BODY_MAX_WORDS": (0, int),
     "NUNCIO_BRIEF_BODY_STRIP_BEFORE": ("", str),
@@ -399,6 +400,10 @@ UI_EDITABLE = {
                                             type="str", group="delivery",
                                             label="Brief title strip after",
                                             help="Comma-separated literal suffixes (case-insensitive) removed from the brief title."),
+    "NUNCIO_BRIEF_RECOVERY_REUSE": _spec("NUNCIO_BRIEF_RECOVERY_REUSE", category="config",
+                                         type="bool", group="delivery",
+                                         label="Reuse the problem title on recovery",
+                                         help="Give a recovery the same issue phrase as the problem it resolves (matched by the source's episode identity, 48h window); off falls back to the model title/seed. Default on."),
     "NUNCIO_BRIEF_BODY_MAX_CHARS": _spec("NUNCIO_BRIEF_BODY_MAX_CHARS", category="config",
                                          type="int", min=0, max=4000, group="delivery",
                                          label="Brief body max characters",
@@ -1423,6 +1428,7 @@ class Settings:
         self.brief_title_max_words = max(0, min(100, int(self.NUNCIO_BRIEF_TITLE_MAX_WORDS)))
         self.brief_title_strip_before = str(self.NUNCIO_BRIEF_TITLE_STRIP_BEFORE or "")
         self.brief_title_strip_after = str(self.NUNCIO_BRIEF_TITLE_STRIP_AFTER or "")
+        self.brief_recovery_reuse = str(self.NUNCIO_BRIEF_RECOVERY_REUSE).strip().lower() in _TRUTHY
         self.brief_body_max_chars = max(0, min(4000, int(self.NUNCIO_BRIEF_BODY_MAX_CHARS)))
         self.brief_body_max_words = max(0, min(500, int(self.NUNCIO_BRIEF_BODY_MAX_WORDS)))
         self.brief_body_strip_before = str(self.NUNCIO_BRIEF_BODY_STRIP_BEFORE or "")
@@ -2561,6 +2567,7 @@ def build_app(settings=None, clock=None):
         brief_title_max_words=settings.brief_title_max_words,
         brief_title_strip_before=settings.brief_title_strip_before,
         brief_title_strip_after=settings.brief_title_strip_after,
+        brief_recovery_reuse=settings.brief_recovery_reuse,
         brief_body_max_chars=settings.brief_body_max_chars,
         brief_body_max_words=settings.brief_body_max_words,
         brief_body_strip_before=settings.brief_body_strip_before,

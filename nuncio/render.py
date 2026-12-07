@@ -137,6 +137,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
             max_chars=brief_title_max_chars, max_words=brief_title_max_words,
             strip_before=brief_title_strip_before,
             strip_after=brief_title_strip_after),
+        brief_title_clause=title_clause,
         brief_subtitle=build_brief_subtitle(
             recurrence_text(recurrence_count, window_label)),
         brief_text=(build_brief_text_raw(

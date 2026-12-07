@@ -38,6 +38,13 @@ def test_maps_fields():
     assert a["severity"] == "warning"
     assert "disk 91%" in a["output"]
     assert a["source"] == "alertmanager"
+    assert out[0].episode == "f1"
+
+
+def test_missing_fingerprint_uses_the_labels_hash_as_the_episode():
+    out = Alertmanager().parse(PAYLOAD, headers={})
+    expected = _labels_hash(PAYLOAD["alerts"][1]["labels"])
+    assert out[1].episode == expected
 
 
 def test_missing_fingerprint_falls_back_to_labels_hash():

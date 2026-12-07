@@ -1839,6 +1839,22 @@ def test_ingest_sets_the_episode_from_the_identity(app, monkeypatch):
     assert app.q.get_nowait()[3]["episode"] == "rule/logs"
 
 
+def test_ingest_prefers_the_explicit_episode_over_the_cooldown_identity(app, monkeypatch):
+    from nuncio import sources as sources_mod
+    from nuncio.model import ParsedAlert
+
+    class _Adapter:
+        def parse(self, payload, headers):
+            return [ParsedAlert(
+                key="generic:ep-1", alert={"host": "h", "service": "s",
+                                           "severity": "warning", "output": "x"},
+                raw_text="raw", identity="cooldown-id", episode="recovery-id")]
+
+    monkeypatch.setattr(sources_mod, "get", lambda name: _Adapter())
+    app.ingest("generic", {"a": 1})
+    assert app.q.get_nowait()[3]["episode"] == "recovery-id"
+
+
 def test_a_failing_spare_computation_still_redacts(app, monkeypatch):
     from nuncio import sources as sources_mod
 

@@ -59,7 +59,8 @@ GOOD = "nginx on web-1 is timing out upstream.\nLikely caused by an exhausted wo
 def persist(store, key, alert, raw):
     store.persist(key, raw, mode="enriched", source=alert.get("source"), category=alert.get("category"),
                   severity=alert.get("severity"), fingerprint=fingerprint(alert),
-                  host=alert.get("host"), service=alert.get("service"), tier=alert.get("tier"))
+                  host=alert.get("host"), service=alert.get("service"), tier=alert.get("tier"),
+                  episode=alert.get("episode"))
 
 
 def test_enriched_envelope_carries_presentation_fields(store):
@@ -247,12 +248,12 @@ def test_non_rule_alert_title_legacy_by_default(store):
     assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
 
 
-def test_non_rule_alert_title_keeps_legacy_when_unsure(store):
+def test_non_rule_alert_title_uses_seed_when_unsure(store):
     eng, d = make(store, _StructLLM(_structured(0.3)), brief_title_clause=True)
     key = "grafana:abc/firing/10"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 Upstream timed out"
 
 
 def test_non_rule_alert_title_uses_recovery_clause_when_enabled(store):
@@ -298,7 +299,7 @@ def test_generic_recovery_title_strips_resolved_preamble(store):
     assert d.sent[0].brief_title == "\u2705 web-1 \u2014 4th airtime saturation in 48h"
 
 
-def test_generic_recovery_title_keeps_full_line_without_separator(store):
+def test_generic_recovery_title_uses_seed_when_issue_is_meta(store):
     alert = dict(ALERT, severity="ok", state="resolved")
     reply = _json.dumps({
         "issue": "Resolved at 07:37 after timeout/worker-pool exhaustion.",
@@ -309,7 +310,8 @@ def test_generic_recovery_title_keeps_full_line_without_separator(store):
     key = "grafana:abc/resolved/17"
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title.startswith("\u2705 web-1 \u2014 Resolved at 07:37")
+    assert d.sent[0].brief_title.startswith(
+        "\u2705 web-1 \u2014 Recovered: Upstream timed out")
     assert len(d.sent[0].brief_title) <= 42
 
 
@@ -339,7 +341,7 @@ def test_recovery_rejects_recurrence_only_summary(store):
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     title = d.sent[0].brief_title
     assert "occurrence" not in title
-    assert title.startswith("\u2705 web-1 \u2014 Recovered: upstream timed out")
+    assert title.startswith("\u2705 web-1 \u2014 Recovered: Upstream timed out")
     assert len(title) <= 42
 
 
@@ -383,7 +385,7 @@ def test_generic_recovery_title_uses_raw_issue_when_detail_both(store):
         "\u2705 web-1 \u2014 Recovered: upstream timed out")
 
 
-def test_generic_recovery_title_uses_raw_issue_when_body_detail_off(store):
+def test_generic_recovery_title_uses_seed_when_body_detail_off(store):
     alert = dict(ALERT, severity="ok", state="resolved")
     eng, d = make(store, LLM("Resolved at 12:00."), brief_detail="off",
                   brief_title_clause=True)
@@ -391,7 +393,7 @@ def test_generic_recovery_title_uses_raw_issue_when_body_detail_off(store):
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith(
-        "\u2705 web-1 \u2014 Recovered: upstream timed out")
+        "\u2705 web-1 \u2014 Recovered: Upstream timed out")
     assert d.sent[0].brief_text == "Resolved at 12:00."
 
 
@@ -407,5 +409,80 @@ def test_generic_recovery_meta_summary_uses_raw_issue(store):
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith(
-        "\u2705 web-1 \u2014 Recovered: upstream timed out")
+        "\u2705 web-1 \u2014 Recovered: Upstream timed out")
     assert d.sent[0].brief_text == "Resolved."
+
+
+def test_generic_recovery_comma_meta_uses_raw_issue(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "issue": "Recovered, repeated ok state amid recurring nginx upstream timeouts.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_detail="off")
+    key = "grafana:abc/resolved/24"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith(
+        "\u2705 web-1 \u2014 Recovered: Upstream timed out")
+
+
+def test_model_title_field_is_used_for_a_recovery(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "title": "Nginx upstream timeout recovered",
+        "issue": "Resolved after repeated firing, 6th occurrence in 48h.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_title_entity=False,
+                  brief_detail="off")
+    key = "grafana:abc/resolved/25"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2705 Nginx upstream timeout recovered"
+
+
+def test_hallucinated_model_title_falls_back_to_the_seed(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "title": "Kubernetes cluster on fire",
+        "issue": "Resolved after repeated firing, 6th occurrence in 48h.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_title_entity=False,
+                  brief_detail="off")
+    key = "grafana:abc/resolved/26"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2705 Recovered: Upstream timed out"
+
+
+def test_recovery_reuses_the_problem_title(store):
+    problem = dict(ALERT, episode="ep-1")
+    reply = _json.dumps({
+        "title": "Nginx upstream timeout",
+        "issue": "nginx upstream timed out; worker pool exhausted.",
+        "likely_cause": "worker pool exhaustion", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_recovery_reuse=True)
+    key = "grafana:abc/firing/30"
+    persist(store, key, problem, "raw")
+    eng.process(key, problem, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 web-1 \u2014 Nginx upstream timeout"
+
+    recovery = dict(ALERT, severity="ok", state="resolved", episode="ep-1")
+    recovery_reply = _json.dumps({
+        "title": "Recovered", "issue": "Resolved after repeated firing.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng2, d2 = make(store, _StructLLM(recovery_reply), brief_title_clause=True,
+                    brief_title_min_confidence=0.0, brief_recovery_reuse=True)
+    key2 = "grafana:abc/resolved/31"
+    persist(store, key2, recovery, "raw")
+    eng2.process(key2, recovery, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d2.sent[0].brief_title == "\u2705 web-1 \u2014 Nginx upstream timeout"
+

@@ -247,6 +247,11 @@ def test_json_output_format_includes_worked_example():
     assert '"issue":' in _JSON_OUTPUT_FORMAT and "{" in _JSON_OUTPUT_FORMAT.split("Example")[-1]
 
 
+def test_json_output_format_recovery_example_names_the_issue():
+    assert '"issue": "nginx upstream timeout recovered' in _JSON_OUTPUT_FORMAT
+    assert '"issue": "Resolved at 18:23 after 5m."' not in _JSON_OUTPUT_FORMAT
+
+
 def test_level_a_structured_severity_unknown_uses_json_severity_addendum():
     alert = dict(ALERT, severity="unknown")
     system = build_level_a_messages(alert, structured=True)[0]["content"]
@@ -779,7 +784,8 @@ def test_disposition_addendum_never_combined_with_severity_infer_addendum():
 
 def test_json_output_format_recovery_example_has_no_likely_cause():
     example_block = _JSON_OUTPUT_FORMAT.split("Examples")[-1]
-    recovery_example = [ln for ln in example_block.splitlines() if '"Resolved at' in ln][0]
+    recovery_example = [ln for ln in example_block.splitlines()
+                        if '"nginx upstream timeout recovered' in ln][0]
     assert '"likely_cause": ""' in recovery_example
 
 
@@ -1181,9 +1187,9 @@ import re as _re
 
 
 def _extract_json_examples(text):
-    """Pull every `{"issue": ...}`-shaped worked example out of a
-    _JSON_OUTPUT_FORMAT-style block and json.loads each one."""
-    raw = _re.findall(r'\{"issue".*\}', text)
+    """Pull every worked example (`{"title": ...}` / legacy `{"issue": ...}`)
+    out of a _JSON_OUTPUT_FORMAT-style block and json.loads each one."""
+    raw = _re.findall(r'\{"(?:title|issue)".*\}', text)
     assert raw, "expected at least one worked JSON example"
     return [_json.loads(r) for r in raw]
 
@@ -1196,6 +1202,9 @@ def test_json_output_format_has_at_least_two_worked_examples():
 def test_json_output_format_examples_police_their_own_word_budgets():
     for ex in _extract_json_examples(_JSON_OUTPUT_FORMAT):
         assert len(ex["issue"].split()) <= 12, ex["issue"]
+        if ex.get("title"):
+            assert len(ex["title"].split()) <= 8, ex["title"]
+            assert len(ex["title"]) <= 42, ex["title"]
         if ex.get("likely_cause"):
             assert len(ex["likely_cause"].split()) <= 20, ex["likely_cause"]
         for check in ex.get("checks") or []:
@@ -1238,7 +1247,7 @@ def test_json_output_format_multi_corr_addendum_has_word_budget():
 
 
 def test_json_output_format_total_budget_phrase_present():
-    assert "50 words" in _JSON_OUTPUT_FORMAT
+    assert "60 words" in _JSON_OUTPUT_FORMAT
 
 
 # --- Renderer belt (2.3): deterministic ISO-8601 -> HH:MM collapse on the

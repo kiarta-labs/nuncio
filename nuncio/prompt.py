@@ -15,6 +15,7 @@ import json
 import re
 
 from nuncio.model import disposition
+from nuncio.title import brief_title_seed
 
 # Shared clarifying bullet: alert field values (host/service/output/details/
 # perfdata/etc) are collected verbatim from logs, plugin output, or queries --
@@ -41,9 +42,10 @@ Rules:
 
 _LEVEL_A_TEXT_FORMAT = """\
 - Output format — plain terse text, NOT a report:
-- Line 1: exactly one short sentence saying what broke and since when. The
-  title already shows severity, host, and service — never repeat them; name
-  only OTHER entities. Times as HH:MM (24h), no date/seconds/offset. No
+- Line 1: exactly one short sentence saying what broke and since when. For a
+  recovery it must name what recovered, not just that it recovered. The
+  notification already shows severity, host, and service — never repeat them;
+  name only OTHER entities. Times as HH:MM (24h), no date/seconds/offset. No
   label, no heading, no markdown, nothing else on the line.
 - Then one blank line, then 1 to 4 short standalone lines, most important
   first: how urgent this looks and why, and anything the alert text itself
@@ -62,15 +64,16 @@ _LEVEL_A_SYSTEM = _LEVEL_A_RULES + "\n" + _LEVEL_A_TEXT_FORMAT
 # reliably than they follow prose-only key-naming instructions.
 _JSON_OUTPUT_FORMAT = """\
 - Respond with ONLY a single JSON object with EXACTLY these keys:
-  "issue": one terse sentence, at most 12 words — what happened and since when (if known). The title already shows severity, host, and service — never repeat them; name only OTHER entities. Times as HH:MM (24h) only — no date, seconds, or offset. No markdown, no labels.
+  "title": the phone title: a title-ready issue phrase, at most 8 words and 42 characters, starting with a capital letter. Name WHAT is wrong; for a recovery, name what recovered. Never include severity/state, "Resolved"/"Recovered"/"OK", a recurrence count, "since", or host/service names. Use the supplied `title_seed` as the anchor and keep its issue. Example: "Nginx upstream timeout recovered".
+  "issue": one terse sentence, at most 12 words — for the body/detail: what happened and since when (if known). For a recovery it must name what recovered, not just that it recovered. The notification already shows severity, host, and service — never repeat them; name only OTHER entities. Times as HH:MM (24h) only — no date, seconds, or offset. No markdown, no labels.
   "likely_cause": the cause phrase ONLY, at most 20 words including evidence — do NOT begin with "Likely caused by" or "caused by" (that prefix is added automatically). End with terse evidence in parentheses, e.g. "(prior connection-slot alert 5m earlier)" — never "supported by", "within the same window", or "previous alerts for". Use "" if the evidence doesn't support a cause.
-  "correlation": a genuinely related prior or concurrent alert on a DIFFERENT service/host, at most 12 words: which alert, how long ago, and a few-word why. Do NOT begin with "Related:" (that prefix is added automatically). A prior firing of THIS SAME alert is recurrence, not correlation — use null for that too (the title already shows recurrence). Use null when nothing is genuinely related. Never write the string "none".
+  "correlation": a genuinely related prior or concurrent alert on a DIFFERENT service/host, at most 12 words: which alert, how long ago, and a few-word why. Do NOT begin with "Related:" (that prefix is added automatically). A prior firing of THIS SAME alert is recurrence, not correlation — use null for that too (the subtitle already shows recurrence). Use null when nothing is genuinely related. Never write the string "none".
   "checks": an array of 1 to 3 concrete read-only checks to run next, each at most 8 words, imperative. Use [] if none apply — checks MUST be [] for a recovery/OK or informational state.
   "confidence": a number 0.0 to 1.0 — how confident you are in the likely_cause, given the evidence actually present. Use 0.0 to 0.4 when the evidence is thin or genuinely ambiguous ("insufficient signal"): it is better to say you're unsure than to invent a confident cause.
-- No other keys. No markdown anywhere in any value. Never state severity or urgency in any value. Total across all values under ~50 words — this is a phone push.
+- No other keys. No markdown anywhere in any value. Never state severity or urgency in any value. Total across all values under ~60 words — this is a phone push.
 - Examples of correctly formatted responses:
-  {"issue": "Interface 5 down-negotiated to 2.5 Gbit/s since 16:10.", "likely_cause": "cable or SFP fault (down-negotiation typically follows CRC errors)", "correlation": null, "checks": ["inspect cable/SFP on interface 5", "compare error counters", "check port logs for flapping"], "confidence": 0.8}
-  {"issue": "Resolved at 18:23 after 5m.", "likely_cause": "", "correlation": "connection-slot alert on db-primary 5m earlier", "checks": [], "confidence": 0.9}"""
+  {"title": "Interface 5 down-negotiated", "issue": "Interface 5 down-negotiated to 2.5 Gbit/s since 16:10.", "likely_cause": "cable or SFP fault (down-negotiation typically follows CRC errors)", "correlation": null, "checks": ["inspect cable/SFP on interface 5", "compare error counters", "check port logs for flapping"], "confidence": 0.8}
+  {"title": "Nginx upstream timeout recovered", "issue": "nginx upstream timeout recovered at 18:23 after 5m.", "likely_cause": "", "correlation": "connection-slot alert on db-primary 5m earlier", "checks": [], "confidence": 0.9}"""
 
 # Full-depth (Phase B) addendum to _JSON_OUTPUT_FORMAT: relaxes "correlation"
 # from a single string to an array of up to 3, when the richer full-depth
@@ -197,6 +200,7 @@ _HOST_CAP = 256
 _SERVICE_CAP = 256
 _STATE_CAP = 64
 _TIMESTAMP_CAP = 256
+_TITLE_SEED_CAP = 64
 
 _TRUNCATE_MARKER = "…[truncated, {total} chars]\n"
 _TRUNCATE_MARKER_HEAD = "\n…[truncated, {total} chars]"
@@ -261,7 +265,7 @@ def _render_base_field(value, cap):
     return _cap_value(text, cap)
 
 
-def _alert_block(alert, exclude=()):
+def _alert_block(alert, exclude=(), include_seed=False):
     """Render the ## Alert section body (everything after the '## Alert\\n'
     header) shared by all three prompt builders: the 5 base fields, then any
     present allowlisted extra fields in `_EXTRA_FIELD_SPECS` order (skipping
@@ -276,6 +280,13 @@ def _alert_block(alert, exclude=()):
     lines.append(f"output: {_render_base_field(alert.get('output', '-'), _OUTPUT_CAP)}")
     if alert.get("timestamp"):
         lines.append(f"time: {_render_base_field(alert['timestamp'], _TIMESTAMP_CAP)}")
+    if include_seed:
+        try:
+            seed = brief_title_seed(alert)
+            if seed and seed != "alert":
+                lines.append(f"title_seed: {_cap_value(seed, _TITLE_SEED_CAP)}")
+        except Exception:
+            pass
     for key, label, cap, head in _EXTRA_FIELD_SPECS:
         if key in exclude:
             continue
@@ -301,7 +312,7 @@ def build_level_a_messages(alert, structured=False):
     if _severity_is_unknown(alert):
         system += _SEVERITY_INFER_ADDENDUM_JSON if structured else _SEVERITY_INFER_ADDENDUM
     system += _disposition_addendum(alert)
-    user = "## Alert\n" + _alert_block(alert)
+    user = "## Alert\n" + _alert_block(alert, include_seed=structured)
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -362,7 +373,7 @@ def build_level_b_messages(alert, bundle, structured=False, multi_correlation=Fa
     # line can't close the data block early and escape into the instructions.
     safe = (bundle or "(none)").replace("«BUNDLE-START»", "[bundle-start]") \
                                .replace("«BUNDLE-END»", "[bundle-end]")
-    user = ("## Alert\n" + _alert_block(alert)
+    user = ("## Alert\n" + _alert_block(alert, include_seed=structured)
             + "\n\n## Context bundle\n«BUNDLE-START»\n" + safe + "\n«BUNDLE-END»")
     return [
         {"role": "system", "content": system},
@@ -508,7 +519,8 @@ def validate_structured(obj, max_chars=4000):
     Rules: `obj` must be a dict; `issue` must be a string, 10-140 chars
     after stripping (the S-track dual contract: a legacy `summary` key is
     still accepted at 10-250 chars when `issue` is ABSENT -- an invalid
-    `issue` never falls back to `summary`); `likely_cause` must be a string
+    `issue` never falls back to `summary`); `title` is optional (the phone
+    title; a non-string is invalid), `likely_cause` must be a string
     if present (default ""); `correlation` must be `None`, a string, or a
     list of strings if present (default None); `checks` must be a list of
     strings if present (default []); the re-serialized result must be <=
@@ -527,6 +539,12 @@ def validate_structured(obj, max_chars=4000):
     summary = issue.strip()
     if not (10 <= len(summary) <= cap):
         return None
+    title = obj.get("title", "")
+    if title is None:
+        title = ""
+    if not isinstance(title, str):
+        return None
+    title = title.strip()
     likely_cause = obj.get("likely_cause", "")
     if likely_cause is None:
         likely_cause = ""
@@ -559,6 +577,7 @@ def validate_structured(obj, max_chars=4000):
         if not (0.0 <= confidence <= 1.0):
             return None
     result = {
+        "title": title,
         "summary": summary, "likely_cause": likely_cause,
         "correlation": correlation, "checks": checks,
         "confidence": confidence,

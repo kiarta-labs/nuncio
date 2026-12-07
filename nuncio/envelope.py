@@ -183,6 +183,7 @@ class Envelope:
     # subtitle, and a link-free body (the tap target rides the Apprise click
     # template). Empty = the channel falls back to headline/summary.
     brief_title: str = ""
+    brief_title_clause: str = ""
     brief_subtitle: str = ""
     brief_text: str = ""
     # Full-email presentation (Phase 3): subject base (no severity emoji),
@@ -924,6 +925,10 @@ def _brief_recovery_generic(text):
     names the issue: the raw issue is the useful title context."""
     try:
         first = re.split(r"[;,]", _clean_brief_line(text), maxsplit=1)[0].strip()
+        if re.fullmatch(
+                r"(?i)(?:resolved|recovered|ok|up)(?:\s+at\s+\d{1,2}:\d{2})?\.?",
+                first):
+            return True
         match = re.match(
             r"(?i)^(?:resolved|recovered)(?:\s+at\s+\d{1,2}:\d{2})?"
             r"\s+after\s+(.+)$", first)
@@ -1040,7 +1045,8 @@ def _brief_bare_resolved(text):
     summary and should not replace the raw issue in a recovery title."""
     try:
         return bool(re.fullmatch(
-            r"(?i)resolved(?:\s+at\s+\d{1,2}:\d{2})?\.?", str(text or "").strip()))
+            r"(?i)(?:resolved|recovered)(?:\s+at\s+\d{1,2}:\d{2})?\.?",
+            str(text or "").strip()))
     except Exception:
         return False
 
@@ -1070,8 +1076,9 @@ def _strip_brief(text, before="", after=""):
                 text = text[len(s):].lstrip(" -:;,")
         for s in str(after or "").split(","):
             s = s.strip()
-            if s and text.lower().endswith(s.lower()):
-                text = text[:-len(s)].rstrip(" -:;,")
+            stripped = text.rstrip(" .;:,-")
+            if s and stripped.lower().endswith(s.lower()):
+                text = stripped[:-len(s)].rstrip(" -:;,")
         return text
     except Exception:
         return str(text or "")
@@ -1121,6 +1128,19 @@ def _limit_title(title, max_chars=_BRIEF_TITLE_MAX, max_words=0,
         return _truncate(title, max_chars) if max_chars else title
     except Exception:
         return str(title or "")
+
+
+def _ensure_period(text):
+    """End a short clause with a period unless it already ends with terminal
+    punctuation (including an ellipsis, so a truncated clause never becomes
+    `retry….`)."""
+    try:
+        t = str(text or "").rstrip()
+        if not t or t.endswith((".", "!", "?", "…")):
+            return t
+        return t + "."
+    except Exception:
+        return str(text or "")
 
 
 def _limit_body_line(line, max_words=0, strip_before="", strip_after=""):
@@ -1200,19 +1220,18 @@ def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off",
         if cause:
             clause = _brief_clause(_strip_brief(cause, strip_before, strip_after))
             if clause:
-                lines.append(_limit_body_line(f"Likely: {clause}.",
+                lines.append(_limit_body_line("Likely: " + _ensure_period(clause),
                                               max_words, strip_before, strip_after))
         if nxt:
             clause = _brief_clause(_strip_brief(nxt, strip_before, strip_after))
             if clause:
-                lines.append(_limit_body_line(f"Next: {clause}.",
+                lines.append(_limit_body_line("Next: " + _ensure_period(clause),
                                               max_words, strip_before, strip_after))
         if not lines and issue:
             clause = _brief_clause(issue, (max_chars - 1) if max_chars else 80)
             if clause:
-                lines.append(_limit_body_line(
-                    clause + ("." if not clause.endswith((".", "!", "?")) else ""),
-                    max_words, strip_before, strip_after))
+                lines.append(_limit_body_line(_ensure_period(clause),
+                                              max_words, strip_before, strip_after))
         return (_truncate("\n".join(lines), max_chars) if max_chars
                 else "\n".join(lines)).rstrip()
     except Exception:

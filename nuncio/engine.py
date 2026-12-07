@@ -39,7 +39,7 @@ from nuncio.envelope import (
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
     severity_to_notify_type, title_subject, _brief_bare_resolved, _brief_clause,
     _brief_low_value, _brief_recovery_generic, _brief_recurrence_only,
-    _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
+    _strip_brief, _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
 )
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
@@ -51,6 +51,9 @@ from nuncio.redactor import (
 from nuncio.prompt import (
     build_level_a_messages, build_level_b_messages, build_knowledge_messages, validate_output,
     normalize_enrichment, render_structured, validate_structured, build_full_triage_messages,
+)
+from nuncio.title import (
+    brief_title_seed, choose_brief_title, title_source_text,
 )
 from nuncio.render import build_envelope, RAW_FALLBACK_MARKER
 
@@ -225,6 +228,7 @@ class Engine:
                  brief_title_entity=True,
                  brief_title_max_chars=_BRIEF_TITLE_MAX, brief_title_max_words=0,
                  brief_title_strip_before="", brief_title_strip_after="",
+                 brief_recovery_reuse=True,
                  brief_body_max_chars=_BRIEF_TEXT_MAX, brief_body_max_words=0,
                  brief_body_strip_before="", brief_body_strip_after="",
                  depth="full", full_budget_s=60.0,
@@ -341,6 +345,7 @@ class Engine:
         self.brief_title_max_words = max(0, int(brief_title_max_words))
         self.brief_title_strip_before = str(brief_title_strip_before or "")
         self.brief_title_strip_after = str(brief_title_strip_after or "")
+        self.brief_recovery_reuse = bool(brief_recovery_reuse)
         self.brief_body_max_chars = max(0, int(brief_body_max_chars))
         self.brief_body_max_words = max(0, int(brief_body_max_words))
         self.brief_body_strip_before = str(brief_body_strip_before or "")
@@ -568,7 +573,8 @@ class Engine:
                 brief_body_max_words=self.brief_body_max_words,
                 brief_body_strip_before=self.brief_body_strip_before,
                 brief_body_strip_after=self.brief_body_strip_after,
-                **self._title_kwargs(alert, enrichment, severity, confidence),
+                **self._title_kwargs(alert, enrichment, severity, confidence,
+                                     meta=meta),
             )
             if sections_red:
                 try:
@@ -669,6 +675,7 @@ class Engine:
                                     enrichment_text=enrichment,
                                     enrich_format=meta.get("enrich_format"),
                                     trusted=trusted)
+                self._remember_title(key, envelope)
                 try:
                     self.store.record_stats(key, assist_status="deferred")
                 except Exception:
@@ -709,6 +716,7 @@ class Engine:
                                 enrichment_text=enrichment,
                                 enrich_format=meta.get("enrich_format"),
                                 trusted=trusted)
+            self._remember_title(key, envelope)
             if assist_eligible and has_full:
                 # No brief leg was (successfully) deferred past -- the alert
                 # already went out in full above. The assist result, if any,
@@ -718,6 +726,17 @@ class Engine:
                                    trusted=trusted and self.assist_trusted)
             return "enriched"
         return "delivery_failed"  # channel down: leave for drain
+
+    def _remember_title(self, key, envelope):
+        """Best-effort: remember the issue phrase used for this row's brief
+        title so a later recovery can reuse it. A store failure must never
+        affect delivery (it is called after the send/mark)."""
+        try:
+            clause = getattr(envelope, "brief_title_clause", "") or ""
+            if clause:
+                self.store.set_brief_title(key, clause)
+        except Exception:
+            pass
 
     def _build_assist_context(self, alert, sections_red, enrichment_text, envelope):
         """The text handed to the assist plane, BEFORE the assist-plane
@@ -941,18 +960,30 @@ class Engine:
         except Exception:
             return ""
 
-    def _title_kwargs(self, alert, enrichment, severity, confidence):
+    def _title_kwargs(self, alert, enrichment, severity, confidence, meta=None):
         """build_envelope kwargs for the title clause.
 
-        Problems: the model's first line (the enriched summary), used for rule
-        alerts always and for every other alert when `brief_title_clause` is
-        enabled, at or above `brief_title_min_confidence`.
-        Recoveries: the model's recovery line when it is a real summary (not a
-        bare `Resolved.`); the raw issue is the build_envelope fallback."""
+        The model's dedicated `title` field is the phone title when it is
+        valid and shares content with the source; the issue line and the
+        deterministic `title_seed` are the fallbacks. The legacy issue-based
+        path still applies when `brief_title_clause` is off for generic
+        (non-rule) alerts.
+
+        Problems: the model title, then the first enrichment line at or above
+        `brief_title_min_confidence`, then the seed.
+        Recoveries: the stored episode title (Phase 3), then the model title,
+        then a real recovery line (never a bare/meta one), then the seed."""
         try:
             if not isinstance(alert, dict):
                 return {}
             sev = str(severity or "unknown").lower()
+            is_rule = alert.get("service_role") == "rule"
+            allow = is_rule or self.brief_title_clause
+            seed = brief_title_seed(alert)
+            source_text = title_source_text(alert)
+            model_title = _strip_brief(
+                str((meta or {}).get("title") or ""),
+                self.brief_title_strip_before, self.brief_title_strip_after)
             clause = ""
             if sev == "ok":
                 for line in str(enrichment or "").splitlines():
@@ -962,32 +993,41 @@ class Engine:
                 clause = re.sub(
                     r"(?i)^resolved(?:\s+at\s+\d{1,2}:\d{2})?\s*[;:]\s*",
                     "", clause).strip()
-                if clause and (_brief_low_value(clause) or _brief_bare_resolved(clause)):
-                    clause = ""
-                if clause and _brief_recurrence_only(clause):
-                    # `3rd occurrence in 48h` is the subtitle, not a recovery
-                    # summary; the raw issue (or the fixed entity) is context.
-                    clause = ""
-                if clause and _brief_recovery_generic(clause):
-                    # `Resolved after repeated firing` names no issue; the raw
-                    # issue is the useful context.
+                if clause and (_brief_low_value(clause) or _brief_bare_resolved(clause)
+                               or _brief_recurrence_only(clause)
+                               or _brief_recovery_generic(clause)):
                     clause = ""
             else:
                 conf = 0.0 if confidence is None else confidence
-                is_rule = alert.get("service_role") == "rule"
-                if (conf >= self.brief_title_min_confidence
-                        and disposition(severity or "unknown") == "problem"
-                        and (is_rule or self.brief_title_clause)):
+                if (allow and conf >= self.brief_title_min_confidence
+                        and disposition(severity or "unknown") == "problem"):
                     for line in str(enrichment or "").splitlines():
                         if line.strip():
                             clause = line.strip()
                             break
+            if allow:
+                clause = _strip_brief(
+                    clause, self.brief_title_strip_before,
+                    self.brief_title_strip_after)
+                stored = ""
+                if sev == "ok" and self.brief_recovery_reuse:
+                    episode = self._episode_of(alert)
+                    if episode:
+                        stored = self.store.get_episode_title(
+                            episode, alert.get("source") or "")
+                if stored:
+                    clause = stored
+                else:
+                    clause = choose_brief_title(model_title=model_title, issue=clause,
+                                                seed="" if is_rule else seed,
+                                                source_text=source_text,
+                                                frame_seed=sev == "ok")
+            else:
+                clause = ""
             kwargs = {"title_clause": clause,
                       "threshold": str(alert.get("threshold") or "")}
-            if alert.get("service_role") == "rule":
+            if is_rule:
                 kwargs.update({"title_rule": True, "title_subject": title_subject(alert)})
-            elif not self.brief_title_clause:
-                kwargs["title_clause"] = ""
             return kwargs
         except Exception:
             return {}
@@ -1125,13 +1165,14 @@ class Engine:
         messages, sections_red, bundle_bytes, extra_red = self._gather_standard(
             alert, red_alert, deadline, key, use_structured, trusted=trusted)
         redaction_count += extra_red
-        content, usage, llm_ms, enrich_format, severity_inferred, confidence = \
+        content, usage, llm_ms, enrich_format, severity_inferred, confidence, title = \
             self._run_structured_call(
                 messages, deadline, use_structured, alert=alert, trusted=trusted)
         meta = {
             "redaction_count": redaction_count, "bundle_bytes": bundle_bytes, "llm_ms": llm_ms,
             "sections_red": sections_red, "enrich_format": enrich_format,
             "severity_inferred": severity_inferred, "confidence": confidence,
+            "title": title,
         }
         return content, usage, meta
 
@@ -1202,13 +1243,14 @@ class Engine:
                 alert, red_alert, deadline, key, use_structured, seed_sections=sections_red,
                 trusted=trusted)
             redaction_count += extra_red
-            content, usage, llm_ms, enrich_format, severity_inferred, confidence = \
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence, title = \
                 self._run_structured_call(
                     messages, deadline, use_structured, alert=alert, trusted=trusted)
             meta = {
                 "redaction_count": redaction_count, "bundle_bytes": bundle_bytes, "llm_ms": llm_ms,
                 "sections_red": sections_red, "enrich_format": enrich_format,
                 "severity_inferred": severity_inferred, "confidence": confidence,
+                "title": title,
             }
             return content, usage, meta
 
@@ -1296,11 +1338,11 @@ class Engine:
             tight_bound = remaining2 - _FULL_RCA_DELIVERY_RESERVE_S
             if tight_bound < _FULL_RCA_TIGHT_MIN_S:
                 raise _Fallback("deadline")
-            content, usage, llm_ms, enrich_format, severity_inferred, confidence = self._run_structured_call(  # pragma: no cover
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence, title = self._run_structured_call(  # pragma: no cover
                 messages, deadline, use_structured, alert=alert, bound=tight_bound, allow_retry=False,
                 trusted=trusted)
         else:
-            content, usage, llm_ms, enrich_format, severity_inferred, confidence = self._run_structured_call(
+            content, usage, llm_ms, enrich_format, severity_inferred, confidence, title = self._run_structured_call(
                 messages, deadline, use_structured, alert=alert, bound=rca_bound,
                 retry_cost=rca_bound + _FULL_RCA_DELIVERY_RESERVE_S, allow_retry=True,
                 trusted=trusted)
@@ -1310,6 +1352,7 @@ class Engine:
             "llm_ms": (triage_llm_ms or 0.0) + (llm_ms or 0.0),
             "sections_red": sections_red, "enrich_format": enrich_format,
             "severity_inferred": severity_inferred, "confidence": confidence,
+            "title": title,
         }
         return content, _sum_usage(triage_usage, usage), meta
 
@@ -1320,7 +1363,8 @@ class Engine:
         `_enrich` so `_enrich_full`'s deep RCA call (and its degraded/tight
         single-call fallbacks) go through the EXACT same structured contract
         as every standard call. Returns
-        `(content, usage, llm_ms, enrich_format, severity_inferred, confidence)`;
+        `(content, usage, llm_ms, enrich_format, severity_inferred, confidence,
+        title)`;
         `confidence` is the model's float in [0, 1] on the structured rung,
         None on the text rung or when absent/invalid.
 
@@ -1345,6 +1389,7 @@ class Engine:
         enrich_format = "text"
         severity_inferred = None
         confidence = None
+        title = ""
         if use_structured and not capability_recall:
             # Parse discipline: only content that LOOKS JSON-intended (starts
             # with "{", after stripping whitespace + one optional ```json
@@ -1360,8 +1405,9 @@ class Engine:
                 # P1: output echo-redact is skipped on the trusted leg (the
                 # delivered detail intentionally carries raw content there).
                 _echo_redact = _passthrough_redact if trusted else self._redact
-                for k in ("summary", "likely_cause"):
-                    fields[k] = _echo_redact(fields[k])[0]
+                for k in ("title", "summary", "likely_cause"):
+                    fields[k] = _echo_redact(fields.get(k, ""))[0]
+                title = fields.get("title", "")
                 if isinstance(fields["correlation"], str):
                     fields["correlation"] = _echo_redact(fields["correlation"])[0]
                 elif isinstance(fields["correlation"], list):
@@ -1402,7 +1448,7 @@ class Engine:
             content = (_passthrough_redact(content)[0] if trusted
                        else self._redact(content)[0])
 
-        return content, usage, llm_ms, enrich_format, severity_inferred, confidence
+        return content, usage, llm_ms, enrich_format, severity_inferred, confidence, title
 
     def _call_llm_with_ladder(self, messages, deadline, use_structured, bound=None,
                                retry_cost=None, allow_retry=True):

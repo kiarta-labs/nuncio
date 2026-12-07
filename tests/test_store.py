@@ -766,6 +766,44 @@ def test_get_meta_episode_is_none_when_not_given(store):
     assert store.get_meta("k1")["episode"] is None
 
 
+def test_brief_title_is_reused_for_the_same_episode(store):
+    store.persist("k1", "p", source="grafana", severity="critical", episode="ep-1")
+    store.record_stats("k1", outcome="enriched")
+    store.set_brief_title("k1", "Nginx upstream timeout")
+    assert store.get_episode_title("ep-1", "grafana", before=store._clock() + 1) == \
+        "Nginx upstream timeout"
+    assert store.get_episode_title("ep-2", "grafana", before=store._clock() + 1) == ""
+    assert store.get_episode_title("ep-1", "openobserve", before=store._clock() + 1) == ""
+
+
+def test_brief_title_lookup_ignores_recoveries_and_empty_titles(store):
+    store.persist("k1", "p", source="grafana", severity="critical", episode="ep-1")
+    store.record_stats("k1", outcome="enriched")
+    store.set_brief_title("k1", "Nginx upstream timeout")
+    store.persist("k2", "p", source="grafana", severity="ok", episode="ep-1")
+    store.record_stats("k2", outcome="enriched")
+    store.set_brief_title("k2", "Recovered")
+    assert store.get_episode_title("ep-1", "grafana", before=store._clock() + 1) == \
+        "Nginx upstream timeout"
+    store.set_brief_title("k1", "")
+    assert store.get_episode_title("ep-1", "grafana", before=store._clock() + 1) == ""
+
+
+def test_brief_title_column_is_added_to_an_existing_database(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE alerts (key TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+                 "status TEXT NOT NULL, seq INTEGER, created_at REAL, bundle TEXT, "
+                 "delivery_mode TEXT, raw_first_fired INTEGER DEFAULT 0)")
+    conn.commit()
+    conn.close()
+    s = Store(path)
+    cols = {r[1] for r in s._conn.execute("PRAGMA table_info(alerts)")}
+    assert "brief_title" in cols and "episode" in cols
+    s.close()
+
+
 def test_reopening_pre_episode_db_gets_the_column_and_keeps_rows(tmp_path):
     import sqlite3
     path = str(tmp_path / "old.db")
