@@ -120,7 +120,7 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_BRIEF_TITLE_ENTITY` | `true` | Prefix the brief title with the fixed entity (host/service/rule). `false` = the model summary alone, which fits the Bark preview; the entity stays in the group/subtitle/body. |
 | `NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE` | `0.5` | Minimum model confidence for the title summary; `0.0` accepts the text rung (no confidence). The homelab uses `0.0`. |
 | `NUNCIO_BRIEF_TITLE_MAX_CHARS` | `42` | Character cap for the brief title (word boundary); `0` = no cap. The Bark preview is about 42 characters. |
-| `NUNCIO_BRIEF_TITLE_MAX_WORDS` | `0` | Word cap for the brief title, excluding the severity glyph; `0` = no cap. Applied after the strip literals. |
+| `NUNCIO_BRIEF_TITLE_MAX_WORDS` | `0` | Word cap for the brief title, excluding the severity glyph and the entity dash; `0` = no cap. Applied after the strip literals. |
 | `NUNCIO_BRIEF_TITLE_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from the title summary before it is trimmed, e.g. a provider/source tag. |
 | `NUNCIO_BRIEF_TITLE_STRIP_AFTER` | `""` | Comma-separated literal suffixes (case-insensitive) removed from the title summary before it is trimmed. |
 | `NUNCIO_BRIEF_BODY_MAX_CHARS` | `240` | Character cap for the whole plain-text brief body; `0` = no cap. |
