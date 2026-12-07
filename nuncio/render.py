@@ -92,7 +92,8 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
     raw_issue = ((raw_issue or summarize_raw(red_raw, entity, host, service))
                  if brief_detail != "off" else "")
     title_clause = title_clause or ""
-    if severity == "ok" and brief_detail in ("issue", "both") and raw_issue:
+    if (severity == "ok" and not title_clause
+            and brief_detail in ("issue", "both") and raw_issue):
         title_clause = raw_issue
     prefix = (RAW_FALLBACK_MARKER + "\n") if marker else ""
     detail = f"{prefix}{enrichment_text.rstrip()}\n\n--- Raw alert:\n{red_raw}"
