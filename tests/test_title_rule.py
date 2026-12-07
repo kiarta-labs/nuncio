@@ -3,7 +3,7 @@ problem appends the model's issue clause to the fixed entity; every other
 generic title stays byte-identical to the legacy composition."""
 from nuncio.envelope import (
     best_display_name, build_brief_title, format_metric, title_subject,
-    _brief_recovery_generic, _brief_recurrence_only,
+    _brief_bare_resolved, _brief_recovery_generic, _brief_recurrence_only,
 )
 
 Y, G, B, OK = "\U0001f7e1", "\U0001f7e1", "\u2757", "\u2705"
@@ -235,8 +235,16 @@ def test_generic_recovery_summary_matcher_needs_an_issue():
     assert _brief_recovery_generic("Resolved after repeated firing")
     assert _brief_recovery_generic("Recovered at 07:37 after about 7m of reset.")
     assert _brief_recovery_generic("Resolved after 3 retries")
+    assert _brief_recovery_generic("Recovered, repeated ok state amid timeouts.")
     assert not _brief_recovery_generic("Resolved after upstream timeout")
     assert not _brief_recovery_generic("Recovered at 07:37 after BGP session reset")
+
+
+def test_bare_recovered_is_a_recovery_frame():
+    assert _brief_bare_resolved("Recovered.")
+    assert _brief_bare_resolved("Recovered")
+    assert _brief_bare_resolved("Resolved at 13:57.")
+    assert not _brief_bare_resolved("Recovered after upstream timeout")
 
 
 def test_rule_entity_first_false_uses_summary_only():

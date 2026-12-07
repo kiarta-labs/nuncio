@@ -39,11 +39,17 @@ class ParsedAlert:
                      fix. Empty (the default) = this source never participates
                      in the cooldown. Distinct from `key`, which stays the
                      per-event idempotency key.
+    episode: str     OPTIONAL, source-declared RECOVERY identity (Grafana/
+                     Alertmanager fingerprint, CheckMK problem id). Firing and
+                     its resolve share it; Nuncio uses it to give the recovery
+                     the problem's title. It does NOT participate in the
+                     repeat cooldown. Empty = no recovery-title reuse.
     """
     key: str
     alert: dict
     raw_text: str
     identity: str = ""
+    episode: str = ""
 
 
 # alert dict canonical fields (all optional except host):

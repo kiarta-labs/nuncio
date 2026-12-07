@@ -532,7 +532,11 @@ class App:
                 pa.alert["tier"] = self._resolve_tier(pa.alert, default_tier)
                 # The episode identity rides the alert so a recovery can
                 # find its firing's delivery even when other fields differ.
-                if getattr(pa, "identity", ""):
+                # `episode` (recovery title) and `identity` (repeat cooldown)
+                # are separate source declarations; either can supply it.
+                if getattr(pa, "episode", ""):
+                    pa.alert["episode"] = pa.episode
+                elif getattr(pa, "identity", ""):
                     pa.alert["episode"] = pa.identity
         status = 200
         for pa in parsed:

@@ -21,6 +21,18 @@ SERVICE_NOTIFY = {
     "NOTIFY_SHORTDATETIME": "2026-07-17 09:00:00",
 }
 
+
+def test_service_episode_uses_the_problem_id():
+    out = CheckMK().parse(SERVICE_NOTIFY, {})
+    assert out[0].episode == "host01/infisical-postgres/12345"
+
+
+def test_recovery_keeps_the_same_problem_id_episode():
+    recovery = dict(SERVICE_NOTIFY, NOTIFY_NOTIFICATIONTYPE="RECOVERY",
+                    NOTIFY_SERVICESTATE="OK", NOTIFY_SERVICEOUTPUT="OK - recovered")
+    out = CheckMK().parse(recovery, {})
+    assert out[0].episode == "host01/infisical-postgres/12345"
+
 HOST_NOTIFY = {
     "NOTIFY_WHAT": "HOST",
     "NOTIFY_NOTIFICATIONTYPE": "PROBLEM",

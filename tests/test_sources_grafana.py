@@ -41,6 +41,12 @@ def test_maps_fields_and_severity():
     assert a["severity"] == "critical"
     assert "CPU above 90%" in a["output"]
     assert a["source"] == "grafana"
+    assert out[0].episode == "abc123"
+
+
+def test_resolved_entry_keeps_its_native_episode():
+    out = Grafana().parse(PAYLOAD, headers={})
+    assert out[1].episode == "def456"
 
 
 def test_resolved_alert_without_severity_label_is_unknown_not_critical():

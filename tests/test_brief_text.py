@@ -101,6 +101,14 @@ def test_recovery_body_is_a_single_resolved_line():
     assert body == "Resolved at 01:20."
 
 
+def test_truncated_likely_line_does_not_get_a_second_period():
+    body = build_brief_text_enriched(
+        "issue.\nLikely caused by " + "very long cause phrase " * 10 + "\nNext: check",
+        severity="warning")
+    assert "\u2026." not in body
+    assert "\u2026" in body
+
+
 def test_recovery_title_uses_raw_issue_when_body_detail_is_off():
     env = build_envelope(
         "Resolved.", "raw", severity="ok", host="web-1", service="nginx",
