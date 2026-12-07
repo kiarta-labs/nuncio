@@ -929,7 +929,7 @@ class Engine:
                         clause = line.strip()
                         break
                 clause = re.sub(
-                    r"(?i)^resolved(?:\s+at\s+\d{1,2}:\d{2})?\s*[;:.-]*\s*",
+                    r"(?i)^resolved(?:\s+at\s+\d{1,2}:\d{2})?\s*[;:]\s*",
                     "", clause).strip()
                 if clause and (_brief_low_value(clause) or _brief_bare_resolved(clause)):
                     clause = ""
