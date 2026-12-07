@@ -758,14 +758,18 @@ def format_metric(value):
 
 
 def _rule_brief_title(sev, severity, service, value, rule_subject, clause, threshold,
-                      entity_first=True):
+                      entity_first=True, max_chars=_BRIEF_TITLE_MAX, max_words=0,
+                      strip_before="", strip_after=""):
     """Title for an alert whose `service` is a rule name (service_role ==
     "rule"): `emoji subject — clause|rule-name metric`, or the clause alone
     when `entity_first` is false (the rule name stays in the group/body)."""
     name = short_service(service) or "alert"
-    clause = _CTRL_RE.sub("", str(clause or ""))
+    clause = _strip_brief(_CTRL_RE.sub("", str(clause or "")), strip_before, strip_after)
+    if _brief_recurrence_only(clause):
+        clause = ""
     if not entity_first:
-        clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(f"{sev} ")))
+        clause = _brief_clause(
+            clause, (max_chars - len(f"{sev} ")) if max_chars else 200)
         if clause:
             try:
                 if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
@@ -777,10 +781,10 @@ def _rule_brief_title(sev, severity, service, value, rule_subject, clause, thres
         title = f"{sev} {tail}"
         if metric:
             title += f" {metric}"
-        return _truncate(title, _BRIEF_TITLE_MAX)
+        return _limit_title(title, max_chars, max_words, strip_before, strip_after)
     head = rule_subject or name
     prefix = f"{sev} {head}"
-    clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(prefix)))
+    clause = _brief_clause(clause, (max_chars - len(prefix)) if max_chars else 200)
     if clause:
         try:
             if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
@@ -794,23 +798,28 @@ def _rule_brief_title(sev, severity, service, value, rule_subject, clause, thres
         title += f" — {tail}"
     if metric:
         title += f" {metric}"
-    return _truncate(title, _BRIEF_TITLE_MAX)
+    return _limit_title(title, max_chars, max_words, strip_before, strip_after)
 
 
 def build_brief_title(severity, host, service, value="", entity="", summary="",
-                      rule=False, subject="", clause="", threshold="", entity_first=True):
+                      rule=False, subject="", clause="", threshold="", entity_first=True,
+                      max_chars=_BRIEF_TITLE_MAX, max_words=0,
+                      strip_before="", strip_after=""):
     """The one-line Bark title: the model's summary, optionally prefixed with
     the fixed entity. No recurrence/state/source/tier. Never raises.
 
     `rule=True` (the service field is a rule name, not a workload) selects
     the rule title. `entity_first=False` drops the entity and uses the
     summary alone, which is what fits the Bark preview; the entity stays in
-    the group/subtitle/body."""
+    the group/subtitle/body. `max_chars`/`max_words` and the strip literals
+    are the NUNCIO_BRIEF_TITLE_* presentation options."""
     try:
         sev = _SEV_LABEL.get(severity, _SEV_LABEL["unknown"])
         if rule:
             return _rule_brief_title(sev, severity, service, value, subject, clause, threshold,
-                                     entity_first=entity_first)
+                                     entity_first=entity_first, max_chars=max_chars,
+                                     max_words=max_words, strip_before=strip_before,
+                                     strip_after=strip_after)
         h, svc = split_entity(host, service)
         svc = short_service(svc)
         if not svc:
@@ -822,9 +831,12 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
             if not svc:
                 svc = _first_clause(str(summary or "")) or "alert"
         metric = "" if str(severity).lower() == "ok" else format_metric(value)
-        clause = _CTRL_RE.sub("", str(clause or ""))
+        clause = _strip_brief(_CTRL_RE.sub("", str(clause or "")), strip_before, strip_after)
+        if _brief_recurrence_only(clause):
+            clause = ""
         if not entity_first:
-            clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(f"{sev} ")))
+            clause = _brief_clause(
+                clause, (max_chars - len(f"{sev} ")) if max_chars else 200)
             try:
                 if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
                     clause = ""
@@ -839,12 +851,12 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
             title = f"{sev} {tail}"
             if metric:
                 title += f" {metric}"
-            return _truncate(title, _BRIEF_TITLE_MAX)
+            return _limit_title(title, max_chars, max_words, strip_before, strip_after)
         tail = ""
         if clause:
             fixed = h or svc
             prefix = f"{sev} {fixed} — " if fixed else f"{sev} "
-            clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(prefix)))
+            clause = _brief_clause(clause, (max_chars - len(prefix)) if max_chars else 200)
             try:
                 if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
                     clause = ""
@@ -864,7 +876,7 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
             title = f"{sev} {h} — {svc}" if h else f"{sev} {svc}"
         if metric:
             title += f" {metric}"
-        return _truncate(title, _BRIEF_TITLE_MAX)
+        return _limit_title(title, max_chars, max_words, strip_before, strip_after)
     except Exception:
         return f"{_SEV_LABEL['unknown']} alert"
 
@@ -897,8 +909,17 @@ def _brief_clause(text, limit=80):
             text = text[:min(cuts)]
         text = text.strip(" .;:,-")
         if len(text) > limit:
-            cut = text.rfind(" ", 0, limit)
-            text = text[:cut if cut > 0 else limit].rstrip() + "…"
+            # Over budget: prefer a natural phrase boundary over a hard cut,
+            # taking the latest one that still fits (earliest loses detail).
+            cuts = [text.find(sep) for sep in (
+                " with ", " due to ", " caused by ", " because ", " after ", " while ",
+            )]
+            cuts = [idx for idx in cuts if 0 < idx <= limit]
+            if cuts:
+                text = text[:max(cuts)].strip(" .;:,-")
+            else:
+                cut = text.rfind(" ", 0, limit)
+                text = text[:cut if cut > 0 else limit].rstrip() + "…"
         return text
     except Exception:
         return ""
@@ -949,7 +970,98 @@ def _brief_bare_resolved(text):
         return False
 
 
-def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off", raw_issue=""):
+def _brief_recurrence_only(text):
+    """True for a line that only says `3rd occurrence in 48h` / `2nd in 48h`
+    (the subtitle already carries this; it is not a recovery summary)."""
+    try:
+        t = " ".join(str(text or "").lower().split())
+        return bool(re.fullmatch(
+            r"(?:(?:\d+(?:st|nd|rd|th))|first|second|third|fourth|fifth|sixth|"
+            r"seventh|eighth|ninth|tenth)(?:\s+(?:occurrence|time)s?)?\s+in\s+"
+            r"\d+\s*(?:h|hours?)\.?",
+            t))
+    except Exception:
+        return False
+
+
+def _strip_brief(text, before="", after=""):
+    """Remove configured literal prefixes/suffixes (comma-separated,
+    case-insensitive) from a title/body line."""
+    try:
+        text = str(text or "")
+        for s in str(before or "").split(","):
+            s = s.strip()
+            if s and text.lower().startswith(s.lower()):
+                text = text[len(s):].lstrip(" -:;,")
+        for s in str(after or "").split(","):
+            s = s.strip()
+            if s and text.lower().endswith(s.lower()):
+                text = text[:-len(s)].rstrip(" -:;,")
+        return text
+    except Exception:
+        return str(text or "")
+
+
+def _truncate_words(text, max_words=0, max_chars=0):
+    """Truncate at a character cap (word boundary) and/or a word count."""
+    text = _truncate(text, max_chars) if max_chars else str(text or "")
+    if max_words and max_words > 0:
+        words = text.split()
+        if len(words) > max_words:
+            text = " ".join(words[:max_words]).rstrip(" .;:,-") + "…"
+    return text
+
+
+def _cap_title_words(title, max_words):
+    """Cap the title's words. The severity glyph and the em/en-dash
+    separators are not words; a cut gets an ellipsis."""
+    try:
+        head, _, rest = str(title or "").partition(" ")
+        glyph = f"{head} " if head in _SEV_LABEL.values() else ""
+        if not glyph:
+            rest = str(title or "")
+        words = rest.split()
+        if sum(1 for w in words if w not in ("—", "–", "-")) <= max_words:
+            return title
+        out, count = [], 0
+        for w in words:
+            if w not in ("—", "–", "-"):
+                if count >= max_words:
+                    break
+                count += 1
+            out.append(w)
+        return (glyph + " ".join(out)).rstrip(" .;:,-—–") + "…"
+    except Exception:
+        return str(title or "")
+
+
+def _limit_title(title, max_chars=_BRIEF_TITLE_MAX, max_words=0,
+                 strip_before="", strip_after=""):
+    """Apply NUNCIO_BRIEF_TITLE_STRIP_* and the char/word limits. The
+    severity glyph is not counted as a word; the char cap includes it."""
+    try:
+        title = _strip_brief(title, strip_before, strip_after)
+        if max_words and max_words > 0:
+            title = _cap_title_words(title, max_words)
+        return _truncate(title, max_chars) if max_chars else title
+    except Exception:
+        return str(title or "")
+
+
+def _limit_body_line(line, max_words=0, strip_before="", strip_after=""):
+    """Per-line body strip + word cap (the whole-body char cap is applied
+    once, after the lines are joined)."""
+    try:
+        return _truncate_words(_strip_brief(line, strip_before, strip_after),
+                               max_words=max_words,
+                               max_chars=0)
+    except Exception:
+        return str(line or "")
+
+
+def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off", raw_issue="",
+                              max_chars=_BRIEF_TEXT_MAX, max_words=0,
+                              strip_before="", strip_after=""):
     """Link-free, Markdown-free brief body.
 
     `detail` (NUNCIO_BRIEF_DETAIL) chooses what precedes the model's
@@ -957,35 +1069,44 @@ def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off",
     model's first line), `issue` (the raw alert's first line), or `both`.
     `raw_issue` is the already-redacted raw alert's first line. A recovery
     gets `Resolved: <issue>` / the model's recovery line instead of the bare
-    `Resolved.`. Never raises."""
+    `Resolved.`. `max_chars`/`max_words` and the strip literals are the
+    NUNCIO_BRIEF_BODY_* presentation options (the word cap is per line).
+    Never raises."""
     try:
         text = str(enrichment_text or "")
         mode = str(detail or "off").strip().lower()
         if mode not in ("off", "summary", "issue", "both"):
             mode = "off"
-        raw = _clean_brief_line(raw_issue)
-        issue = _brief_line(text)
+        raw = _strip_brief(_clean_brief_line(raw_issue), strip_before, strip_after)
+        issue = _strip_brief(_brief_line(text), strip_before, strip_after)
         if str(severity).lower() == "ok":
             if mode == "off":
                 match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
                 return f"Resolved at {match.group(1)}." if match else "Resolved."
             lines = []
             if mode in ("issue", "both") and raw and not _brief_low_value(raw):
-                lines.append(f"Resolved: {_truncate(raw, _BRIEF_TEXT_MAX)}")
+                first = _truncate(raw, max_chars) if max_chars else raw
+                lines.append(_limit_body_line(f"Resolved: {first}",
+                                              max_words, strip_before, strip_after))
             if mode in ("summary", "both") and issue and not _brief_low_value(issue):
                 if not lines or not _brief_same(issue, raw):
                     if not (lines and _brief_bare_resolved(issue)):
-                        lines.append(_truncate(issue, _BRIEF_TEXT_MAX))
+                        first = _truncate(issue, max_chars) if max_chars else issue
+                        lines.append(_limit_body_line(first, max_words,
+                                                      strip_before, strip_after))
             if not lines:
                 match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
                 return f"Resolved at {match.group(1)}." if match else "Resolved."
-            return "\n".join(lines)[:_BRIEF_TEXT_MAX].rstrip()
+            return (_truncate("\n".join(lines), max_chars) if max_chars
+                    else "\n".join(lines)).rstrip()
         lines = []
         if mode in ("issue", "both") and raw and not _brief_low_value(raw):
-            lines.append(_truncate(raw, _BRIEF_TEXT_MAX))
+            first = _truncate(raw, max_chars) if max_chars else raw
+            lines.append(_limit_body_line(first, max_words, strip_before, strip_after))
         if mode in ("summary", "both") and issue and not _brief_low_value(issue):
             if not lines or not _brief_same(issue, raw):
-                lines.append(_truncate(issue, _BRIEF_TEXT_MAX))
+                first = _truncate(issue, max_chars) if max_chars else issue
+                lines.append(_limit_body_line(first, max_words, strip_before, strip_after))
         cause = nxt = None
         src = text.splitlines()
         for idx, raw_line in enumerate(src):
@@ -1002,37 +1123,44 @@ def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off",
             if match and nxt is None:
                 nxt = match.group(1)
         if cause:
-            clause = _brief_clause(cause)
+            clause = _brief_clause(_strip_brief(cause, strip_before, strip_after))
             if clause:
-                lines.append(f"Likely: {clause}.")
+                lines.append(_limit_body_line(f"Likely: {clause}.",
+                                              max_words, strip_before, strip_after))
         if nxt:
-            clause = _brief_clause(nxt)
+            clause = _brief_clause(_strip_brief(nxt, strip_before, strip_after))
             if clause:
-                lines.append(f"Next: {clause}.")
+                lines.append(_limit_body_line(f"Next: {clause}.",
+                                              max_words, strip_before, strip_after))
         if not lines and issue:
-            clause = _brief_clause(issue, _BRIEF_TEXT_MAX - 1)
+            clause = _brief_clause(issue, (max_chars - 1) if max_chars else 80)
             if clause:
-                lines.append(clause + ("." if not clause.endswith((".", "!", "?")) else ""))
-        return "\n".join(lines)[:_BRIEF_TEXT_MAX].rstrip()
+                lines.append(_limit_body_line(
+                    clause + ("." if not clause.endswith((".", "!", "?")) else ""),
+                    max_words, strip_before, strip_after))
+        return (_truncate("\n".join(lines), max_chars) if max_chars
+                else "\n".join(lines)).rstrip()
     except Exception:
         return ""
 
 
-def build_brief_text_raw(raw_text, unavailable=True):
+def build_brief_text_raw(raw_text, unavailable=True, max_chars=_BRIEF_TEXT_MAX,
+                         max_words=0, strip_before="", strip_after=""):
     """Link-free raw fallback: the marker plus up to two de-duplicated lines."""
     try:
         lines, seen = [], set()
         for raw in str(raw_text or "").splitlines():
-            line = _clean_brief_line(raw)
+            line = _strip_brief(_clean_brief_line(raw), strip_before, strip_after)
             key = line.lower()
             if not line or key in seen:
                 continue
             seen.add(key)
-            lines.append(line)
+            lines.append(_limit_body_line(line, max_words))
             if len(lines) >= 2:
                 break
         out = (["[enrichment unavailable]"] if unavailable else []) + lines
-        return "\n".join(out)[:_BRIEF_TEXT_MAX].rstrip()
+        joined = "\n".join(out)
+        return (_truncate(joined, max_chars) if max_chars else joined).rstrip()
     except Exception:
         return "[enrichment unavailable]" if unavailable else ""
 

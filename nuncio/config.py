@@ -109,6 +109,14 @@ _SCHEMA = {
     "NUNCIO_BRIEF_DETAIL": ("off", str),  # brief body: off|summary|issue|both
     "NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE": (0.5, float),
     "NUNCIO_BRIEF_TITLE_ENTITY": ("true", str),
+    "NUNCIO_BRIEF_TITLE_MAX_CHARS": (42, int),
+    "NUNCIO_BRIEF_TITLE_MAX_WORDS": (0, int),
+    "NUNCIO_BRIEF_TITLE_STRIP_BEFORE": ("", str),
+    "NUNCIO_BRIEF_TITLE_STRIP_AFTER": ("", str),
+    "NUNCIO_BRIEF_BODY_MAX_CHARS": (240, int),
+    "NUNCIO_BRIEF_BODY_MAX_WORDS": (0, int),
+    "NUNCIO_BRIEF_BODY_STRIP_BEFORE": ("", str),
+    "NUNCIO_BRIEF_BODY_STRIP_AFTER": ("", str),
     "NUNCIO_TIER_DEFAULT": ("", str),
     "NUNCIO_TIER_RECOVERY": ("", str),
     "NUNCIO_TIER_CHANNELS": ("", str),          # JSON {tier: [channel, ...]}
@@ -375,6 +383,38 @@ UI_EDITABLE = {
     "NUNCIO_BRIEF_TITLE_ENTITY": _spec("NUNCIO_BRIEF_TITLE_ENTITY", category="config", type="bool",
                                        group="delivery", label="Brief title entity",
                                        help="Prefix the brief title with the fixed entity (host/service/rule). Off = the model summary alone, which fits the Bark preview; the entity stays in the group/subtitle/body. Default on."),
+    "NUNCIO_BRIEF_TITLE_MAX_CHARS": _spec("NUNCIO_BRIEF_TITLE_MAX_CHARS", category="config",
+                                          type="int", min=0, max=500, group="delivery",
+                                          label="Brief title max characters",
+                                          help="Character cap for the brief title (word boundary); 0 = no cap. The Bark preview is about 42 characters."),
+    "NUNCIO_BRIEF_TITLE_MAX_WORDS": _spec("NUNCIO_BRIEF_TITLE_MAX_WORDS", category="config",
+                                          type="int", min=0, max=100, group="delivery",
+                                          label="Brief title max words",
+                                          help="Word cap for the brief title (excluding the severity glyph and the entity dash); 0 = no cap."),
+    "NUNCIO_BRIEF_TITLE_STRIP_BEFORE": _spec("NUNCIO_BRIEF_TITLE_STRIP_BEFORE", category="config",
+                                             type="str", group="delivery",
+                                             label="Brief title strip before",
+                                             help="Comma-separated literal prefixes (case-insensitive) removed from the brief title, e.g. a provider tag."),
+    "NUNCIO_BRIEF_TITLE_STRIP_AFTER": _spec("NUNCIO_BRIEF_TITLE_STRIP_AFTER", category="config",
+                                            type="str", group="delivery",
+                                            label="Brief title strip after",
+                                            help="Comma-separated literal suffixes (case-insensitive) removed from the brief title."),
+    "NUNCIO_BRIEF_BODY_MAX_CHARS": _spec("NUNCIO_BRIEF_BODY_MAX_CHARS", category="config",
+                                         type="int", min=0, max=4000, group="delivery",
+                                         label="Brief body max characters",
+                                         help="Character cap for the plain-text brief body; 0 = no cap. The default 240 keeps the Bark body short."),
+    "NUNCIO_BRIEF_BODY_MAX_WORDS": _spec("NUNCIO_BRIEF_BODY_MAX_WORDS", category="config",
+                                         type="int", min=0, max=500, group="delivery",
+                                         label="Brief body max words",
+                                         help="Per-line word cap for the plain-text brief body; 0 = no cap."),
+    "NUNCIO_BRIEF_BODY_STRIP_BEFORE": _spec("NUNCIO_BRIEF_BODY_STRIP_BEFORE", category="config",
+                                            type="str", group="delivery",
+                                            label="Brief body strip before",
+                                            help="Comma-separated literal prefixes (case-insensitive) removed from each brief body line."),
+    "NUNCIO_BRIEF_BODY_STRIP_AFTER": _spec("NUNCIO_BRIEF_BODY_STRIP_AFTER", category="config",
+                                           type="str", group="delivery",
+                                           label="Brief body strip after",
+                                           help="Comma-separated literal suffixes (case-insensitive) removed from each brief body line."),
     "NUNCIO_EMAIL_SMTP_HOST": _spec("NUNCIO_EMAIL_SMTP_HOST", category="live", type="str", group="delivery",
                                     label="Email SMTP host"),
     "NUNCIO_EMAIL_SMTP_PORT": _spec("NUNCIO_EMAIL_SMTP_PORT", category="live", type="int", min=1, max=65535,
@@ -1379,6 +1419,14 @@ class Settings:
                 f"NUNCIO_BRIEF_DETAIL={self.NUNCIO_BRIEF_DETAIL!r} must be off, summary, issue or both")
         self.brief_title_min_confidence = min(1.0, max(0.0, float(self.NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE)))
         self.brief_title_entity = str(self.NUNCIO_BRIEF_TITLE_ENTITY).strip().lower() in _TRUTHY
+        self.brief_title_max_chars = max(0, min(500, int(self.NUNCIO_BRIEF_TITLE_MAX_CHARS)))
+        self.brief_title_max_words = max(0, min(100, int(self.NUNCIO_BRIEF_TITLE_MAX_WORDS)))
+        self.brief_title_strip_before = str(self.NUNCIO_BRIEF_TITLE_STRIP_BEFORE or "")
+        self.brief_title_strip_after = str(self.NUNCIO_BRIEF_TITLE_STRIP_AFTER or "")
+        self.brief_body_max_chars = max(0, min(4000, int(self.NUNCIO_BRIEF_BODY_MAX_CHARS)))
+        self.brief_body_max_words = max(0, min(500, int(self.NUNCIO_BRIEF_BODY_MAX_WORDS)))
+        self.brief_body_strip_before = str(self.NUNCIO_BRIEF_BODY_STRIP_BEFORE or "")
+        self.brief_body_strip_after = str(self.NUNCIO_BRIEF_BODY_STRIP_AFTER or "")
         self.public_url = str(self.NUNCIO_PUBLIC_URL or "").strip().rstrip("/")
         if self.public_url and not self.public_url.lower().startswith(("http://", "https://")):
             raise ConfigError(f"NUNCIO_PUBLIC_URL={self.NUNCIO_PUBLIC_URL!r} must be an http(s) URL")
@@ -2509,6 +2557,14 @@ def build_app(settings=None, clock=None):
         brief_detail=settings.brief_detail,
         brief_title_min_confidence=settings.brief_title_min_confidence,
         brief_title_entity=settings.brief_title_entity,
+        brief_title_max_chars=settings.brief_title_max_chars,
+        brief_title_max_words=settings.brief_title_max_words,
+        brief_title_strip_before=settings.brief_title_strip_before,
+        brief_title_strip_after=settings.brief_title_strip_after,
+        brief_body_max_chars=settings.brief_body_max_chars,
+        brief_body_max_words=settings.brief_body_max_words,
+        brief_body_strip_before=settings.brief_body_strip_before,
+        brief_body_strip_after=settings.brief_body_strip_after,
         depth=settings.NUNCIO_ENRICH_DEPTH, full_budget_s=settings.effective_full_budget_s,
         flap_threshold=settings.NUNCIO_FLAP_THRESHOLD,
         flap_window_s=settings.NUNCIO_FLAP_WINDOW_S,

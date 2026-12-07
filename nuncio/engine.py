@@ -38,7 +38,7 @@ from nuncio.envelope import (
     build_email_subject, build_email_text, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
     severity_to_notify_type, title_subject, _brief_bare_resolved, _brief_clause,
-    _brief_low_value,
+    _brief_low_value, _brief_recurrence_only, _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
 )
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
@@ -222,6 +222,10 @@ class Engine:
                  brief_title_clause=False, brief_detail="off",
                  brief_title_min_confidence=_TITLE_CLAUSE_MIN_CONFIDENCE,
                  brief_title_entity=True,
+                 brief_title_max_chars=_BRIEF_TITLE_MAX, brief_title_max_words=0,
+                 brief_title_strip_before="", brief_title_strip_after="",
+                 brief_body_max_chars=_BRIEF_TEXT_MAX, brief_body_max_words=0,
+                 brief_body_strip_before="", brief_body_strip_after="",
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
@@ -329,6 +333,17 @@ class Engine:
         # Off = the model summary alone, which fits the Bark preview; the
         # entity remains in the group/subtitle/body.
         self.brief_title_entity = bool(brief_title_entity)
+        # NUNCIO_BRIEF_TITLE_*/BODY_*: configurable presentation caps. The
+        # strip literals are comma-separated, case-insensitive prefixes/
+        # suffixes; 0 words = no word cap.
+        self.brief_title_max_chars = max(0, int(brief_title_max_chars))
+        self.brief_title_max_words = max(0, int(brief_title_max_words))
+        self.brief_title_strip_before = str(brief_title_strip_before or "")
+        self.brief_title_strip_after = str(brief_title_strip_after or "")
+        self.brief_body_max_chars = max(0, int(brief_body_max_chars))
+        self.brief_body_max_words = max(0, int(brief_body_max_words))
+        self.brief_body_strip_before = str(brief_body_strip_before or "")
+        self.brief_body_strip_after = str(brief_body_strip_after or "")
         # Phase B: NUNCIO_ENRICH_DEPTH ("full" default, "low" opt-out) +
         # NUNCIO_FULL_BUDGET_S (informational here -- the actual budget a
         # full-depth alert runs under is baked into the `Deadline` object
@@ -543,6 +558,14 @@ class Engine:
                     entity, alert.get("host") or "", alert.get("service") or "")
                     if self.brief_detail != "off" else ""),
                 brief_title_entity=self.brief_title_entity,
+                brief_title_max_chars=self.brief_title_max_chars,
+                brief_title_max_words=self.brief_title_max_words,
+                brief_title_strip_before=self.brief_title_strip_before,
+                brief_title_strip_after=self.brief_title_strip_after,
+                brief_body_max_chars=self.brief_body_max_chars,
+                brief_body_max_words=self.brief_body_max_words,
+                brief_body_strip_before=self.brief_body_strip_before,
+                brief_body_strip_after=self.brief_body_strip_after,
                 **self._title_kwargs(alert, enrichment, severity, confidence),
             )
             if sections_red:
@@ -938,6 +961,10 @@ class Engine:
                     r"(?i)^resolved(?:\s+at\s+\d{1,2}:\d{2})?\s*[;:]\s*",
                     "", clause).strip()
                 if clause and (_brief_low_value(clause) or _brief_bare_resolved(clause)):
+                    clause = ""
+                if clause and _brief_recurrence_only(clause):
+                    # `3rd occurrence in 48h` is the subtitle, not a recovery
+                    # summary; the raw issue (or the fixed entity) is context.
                     clause = ""
             else:
                 conf = 0.0 if confidence is None else confidence
@@ -1724,9 +1751,19 @@ class Engine:
                                             entity=entity, host=host, service=service),
                 brief_title=build_brief_title(
                     severity, host, service, entity=entity, summary=summary,
+                    entity_first=self.brief_title_entity,
+                    max_chars=self.brief_title_max_chars,
+                    max_words=self.brief_title_max_words,
+                    strip_before=self.brief_title_strip_before,
+                    strip_after=self.brief_title_strip_after,
                     **self._raw_title_kwargs(alert)),
                 brief_subtitle=build_brief_subtitle(recurrence_text(count, label)),
-                brief_text=build_brief_text_raw(safe, unavailable=marker),
+                brief_text=build_brief_text_raw(
+                    safe, unavailable=marker,
+                    max_chars=self.brief_body_max_chars,
+                    max_words=self.brief_body_max_words,
+                    strip_before=self.brief_body_strip_before,
+                    strip_after=self.brief_body_strip_after),
                 episode=(self._episode_of(alert) if alert is not None
                          else str((meta or {}).get("episode") or "")),
                 **pres,
