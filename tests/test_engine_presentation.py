@@ -280,7 +280,7 @@ def test_generic_problem_title_uses_model_summary_at_zero_confidence(store):
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith(
-        "\u2757 web-1 \u2014 nginx on web-1 is timing out")
+        "\u2757 web-1 \u2014 Nginx on web-1 is timing out")
     assert len(d.sent[0].brief_title) <= 42
 
 
@@ -319,7 +319,7 @@ def test_brief_title_entity_off_uses_summary_only(store):
     key = "grafana:abc/firing/18"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title.startswith("\u2757 nginx on web-1 is timing out")
+    assert d.sent[0].brief_title.startswith("\u2757 Nginx on web-1 is timing out")
     assert not d.sent[0].brief_title.startswith("\u2757 web-1")
     assert len(d.sent[0].brief_title) <= 42
 
@@ -350,7 +350,7 @@ def test_brief_title_word_and_char_caps_are_configurable(store):
     key = "grafana:abc/firing/20"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title == "\u2757 nginx on web-1 is timing\u2026"
+    assert d.sent[0].brief_title == "\u2757 Nginx on web-1 is timing\u2026"
 
 
 def test_brief_title_strip_before_and_after(store):
@@ -361,7 +361,7 @@ def test_brief_title_strip_before_and_after(store):
     key = "grafana:abc/firing/21"
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title == "\u2757 nginx on web-1 is timing out"
+    assert d.sent[0].brief_title == "\u2757 Nginx on web-1 is timing out"
 
 
 def test_generic_brief_detail_both_includes_raw_issue(store):
@@ -381,3 +381,15 @@ def test_generic_recovery_title_uses_raw_issue_when_detail_both(store):
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith(
         "\u2705 web-1 \u2014 Recovered: upstream timed out")
+
+
+def test_generic_recovery_title_uses_raw_issue_when_body_detail_off(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    eng, d = make(store, LLM("Resolved at 12:00."), brief_detail="off",
+                  brief_title_clause=True)
+    key = "grafana:abc/resolved/22"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith(
+        "\u2705 web-1 \u2014 Recovered: upstream timed out")
+    assert d.sent[0].brief_text == "Resolved at 12:00."

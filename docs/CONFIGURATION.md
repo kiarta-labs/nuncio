@@ -121,8 +121,8 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE` | `0.5` | Minimum model confidence for the title summary; `0.0` accepts the text rung (no confidence). The homelab uses `0.0`. |
 | `NUNCIO_BRIEF_TITLE_MAX_CHARS` | `42` | Character cap for the brief title (word boundary); `0` = no cap. The Bark preview is about 42 characters. |
 | `NUNCIO_BRIEF_TITLE_MAX_WORDS` | `0` | Word cap for the brief title, excluding the severity glyph and the entity dash; `0` = no cap. Applied after the strip literals. |
-| `NUNCIO_BRIEF_TITLE_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from the title summary before it is trimmed, e.g. a provider/source tag. |
-| `NUNCIO_BRIEF_TITLE_STRIP_AFTER` | `""` | Comma-separated literal suffixes (case-insensitive) removed from the title summary before it is trimmed. |
+| `NUNCIO_BRIEF_TITLE_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from the title summary, e.g. a provider/source tag. Applied after the first comma/semicolon segment. |
+| `NUNCIO_BRIEF_TITLE_STRIP_AFTER` | `""` | Comma-separated literal suffixes (case-insensitive) removed from the title summary, e.g. a trailing `signature`. Applied after the first comma/semicolon segment and before the length cut. |
 | `NUNCIO_BRIEF_BODY_MAX_CHARS` | `240` | Character cap for the whole plain-text brief body; `0` = no cap. |
 | `NUNCIO_BRIEF_BODY_MAX_WORDS` | `0` | Per-line word cap for the brief body; `0` = no cap. Keeping the cap per line preserves `Likely:`/`Next:` rather than dropping a section. |
 | `NUNCIO_BRIEF_BODY_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from each brief body line. |

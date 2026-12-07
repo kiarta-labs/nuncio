@@ -552,12 +552,13 @@ class Engine:
                 value=alert.get("value") or "",
                 episode=self._episode_of(alert),
                 brief_detail=self.brief_detail,
-                raw_issue=(summarize_raw(
+                raw_issue=summarize_raw(
                     self._redact_spared(alert.get("output") or envelope_raw,
                                         self._spare_for(alert))[0],
-                    entity, alert.get("host") or "", alert.get("service") or "")
-                    if self.brief_detail != "off" else ""),
+                    entity, alert.get("host") or "", alert.get("service") or ""),
                 brief_title_entity=self.brief_title_entity,
+                title_recovery_raw=(alert.get("service_role") == "rule"
+                                    or self.brief_title_clause),
                 brief_title_max_chars=self.brief_title_max_chars,
                 brief_title_max_words=self.brief_title_max_words,
                 brief_title_strip_before=self.brief_title_strip_before,

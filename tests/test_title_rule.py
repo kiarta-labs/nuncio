@@ -166,7 +166,7 @@ def test_entity_first_false_uses_summary_only():
     t = build_brief_title("critical", "web-1", "nginx",
                           clause="nginx upstream is timing out after three retries",
                           entity_first=False)
-    assert t.startswith(f"{B} nginx upstream is timing out")
+    assert t.startswith(f"{B} Nginx upstream is timing out")
     assert "web-1" not in t
     assert len(t) <= 42
 
@@ -175,7 +175,7 @@ def test_entity_dash_is_not_a_word_for_the_word_cap():
     t = build_brief_title("critical", "web-1", "nginx",
                           clause="nginx upstream is timing out",
                           max_chars=80, max_words=6)
-    assert t == f"{B} web-1 — nginx upstream is timing out"
+    assert t == f"{B} web-1 — Nginx upstream is timing out"
 
 
 def test_phrase_cut_rejects_a_bare_fragment():
@@ -201,6 +201,28 @@ def test_recovery_duration_title_keeps_time_and_duration():
                           entity_first=False)
     assert t.startswith(f"{OK} Recovered at 07:37 after about 7m")
     assert len(t) <= 42
+
+
+def test_model_clause_is_capitalized():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="nginx upstream is timing out",
+                          entity_first=False)
+    assert t == f"{B} Nginx upstream is timing out"
+
+
+def test_mixed_case_product_name_is_preserved():
+    t = build_brief_title("critical", "web-1", "app",
+                          clause="iOS app crashed on launch",
+                          entity_first=False)
+    assert t == f"{B} iOS app crashed on launch"
+
+
+def test_strip_after_applies_after_the_comma_cut():
+    t = build_brief_title("ok", "web-1", "nginx",
+                          clause="recurring nginx upstream timeout signature, "
+                                 "5th in 48h since 58m ago.",
+                          entity_first=False, strip_after="signature")
+    assert t == f"{OK} Recurring nginx upstream timeout"
 
 
 def test_recurrence_only_matcher_accepts_subtitle_forms():

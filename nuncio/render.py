@@ -65,7 +65,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
                     tier="", display_tier="", state="", source="", group="", link="", alert_id="",
                     value="", email_max_bytes=100000, episode="", brief_detail="off",
-                    raw_issue="", brief_title_entity=True,
+                    raw_issue="", brief_title_entity=True, title_recovery_raw=False,
                     brief_title_max_chars=_BRIEF_TITLE_MAX,
                     brief_title_max_words=0,
                     brief_title_strip_before="", brief_title_strip_after="",
@@ -97,13 +97,14 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
     """
     enrichment_text = enrichment_text or ""
     summary = _first_line(enrichment_text)
-    raw_issue = ((raw_issue or summarize_raw(red_raw, entity, host, service))
-                 if brief_detail != "off" else "")
+    raw_issue = (raw_issue or summarize_raw(red_raw, entity, host, service))
     title_clause = title_clause or ""
-    if (severity == "ok" and not title_clause
-            and brief_detail in ("issue", "both") and raw_issue):
+    if (severity == "ok" and not title_clause and raw_issue
+            and (title_recovery_raw or brief_detail in ("issue", "both"))):
         # A recovery for which the model gave no usable summary: frame the raw
-        # issue as recovered, or the bare issue reads as still firing.
+        # issue as recovered, or the bare issue reads as still firing. This is
+        # independent of NUNCIO_BRIEF_DETAIL: `off` only suppresses the body
+        # copy; `title_recovery_raw` keeps it opt-in for generic titles.
         title_clause = raw_issue
         if not re.search(r"(?i)\b(recover(?:y|ed|ing)?|resolved|restored|back)\b",
                          title_clause[:48]):

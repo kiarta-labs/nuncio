@@ -764,7 +764,12 @@ def _rule_brief_title(sev, severity, service, value, rule_subject, clause, thres
     "rule"): `emoji subject — clause|rule-name metric`, or the clause alone
     when `entity_first` is false (the rule name stays in the group/body)."""
     name = short_service(service) or "alert"
-    clause = _strip_brief(_CTRL_RE.sub("", str(clause or "")), strip_before, strip_after)
+    clause = _CTRL_RE.sub("", str(clause or ""))
+    # Cut at strong punctuation first, then apply the configured strip
+    # literals to that segment: a suffix such as `signature` after a comma
+    # must be removed before the length cap or it becomes a dangling `…`.
+    clause = _strip_brief(_brief_clause(clause, 200), strip_before, strip_after)
+    clause = _brief_capitalize(clause)
     if _brief_recurrence_only(clause):
         clause = ""
     if not entity_first:
@@ -831,7 +836,9 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
             if not svc:
                 svc = _first_clause(str(summary or "")) or "alert"
         metric = "" if str(severity).lower() == "ok" else format_metric(value)
-        clause = _strip_brief(_CTRL_RE.sub("", str(clause or "")), strip_before, strip_after)
+        clause = _CTRL_RE.sub("", str(clause or ""))
+        clause = _strip_brief(_brief_clause(clause, 200), strip_before, strip_after)
+        clause = _brief_capitalize(clause)
         if _brief_recurrence_only(clause):
             clause = ""
         if not entity_first:
@@ -898,6 +905,22 @@ def _clean_brief_line(text):
         return " ".join(text.split()).strip()
     except Exception:
         return ""
+
+
+def _brief_capitalize(text):
+    """Sentence-case a model-supplied clause without touching service names
+    or known mixed-case product names."""
+    try:
+        t = str(text or "")
+        if not t or not t[0].islower():
+            return t
+        first = t.split(" ", 1)[0].rstrip(".:;,")
+        if first in ("iOS", "iPhone", "iPad", "macOS", "watchOS", "tvOS", "eBPF",
+                     "nftables"):
+            return t
+        return t[0].upper() + t[1:]
+    except Exception:
+        return str(text or "")
 
 
 def _brief_weak_fragment(text):
