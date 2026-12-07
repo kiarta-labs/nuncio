@@ -269,6 +269,17 @@ def test_build_envelope_recovery_title_uses_raw_issue():
         "Resolved: Hermes channel recovery canary: the test channel is connected again.")
 
 
+def test_build_envelope_recovery_title_prefers_model_summary():
+    env = build_envelope(
+        "Resolved at 06:30; Apprise refused a request.",
+        "raw", severity="ok", host="dotto", service="apprise-refused-request",
+        brief_detail="issue", raw_issue="Apprise refused a request (401/403).",
+        title_rule=True, title_subject="dotto",
+        title_clause="Apprise refused a request.")
+    assert env.brief_title.startswith("\u2705 dotto \u2014 Apprise refused a request")
+    assert env.brief_text == "Resolved: Apprise refused a request (401/403)."
+
+
 def test_build_envelope_generic_recovery_title_uses_raw_issue():
     env = build_envelope(
         "Resolved.", "raw", severity="ok", host="web-1", service="nginx",

@@ -37,7 +37,8 @@ from nuncio.envelope import (
     build_brief_text_raw, build_brief_title, build_detail_html, build_email_html,
     build_email_subject, build_email_text, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
-    severity_to_notify_type, title_subject, _brief_clause,
+    severity_to_notify_type, title_subject, _brief_bare_resolved, _brief_clause,
+    _brief_low_value,
 )
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
@@ -219,6 +220,7 @@ class Engine:
                  email_max_bytes=100000,
                  assist=None, enrich_format="auto",
                  brief_title_clause=False, brief_detail="off",
+                 brief_title_min_confidence=_TITLE_CLAUSE_MIN_CONFIDENCE,
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
@@ -319,6 +321,9 @@ class Engine:
         self.brief_detail = str(brief_detail or "off").strip().lower()
         if self.brief_detail not in ("off", "summary", "issue", "both"):
             self.brief_detail = "off"
+        # Minimum model confidence for the title clause. The homelab sets 0.0
+        # so the model's summary is used even on the text rung (None -> 0.0).
+        self.brief_title_min_confidence = float(brief_title_min_confidence)
         # Phase B: NUNCIO_ENRICH_DEPTH ("full" default, "low" opt-out) +
         # NUNCIO_FULL_BUDGET_S (informational here -- the actual budget a
         # full-depth alert runs under is baked into the `Deadline` object
@@ -906,20 +911,38 @@ class Engine:
             return ""
 
     def _title_kwargs(self, alert, enrichment, severity, confidence):
-        """build_envelope kwargs for the title clause. The clause is the first
-        enrichment line, used only for a problem the model is confident in.
-        Rule alerts always get it; every other alert gets it only when
-        `brief_title_clause` is enabled (off by default)."""
+        """build_envelope kwargs for the title clause.
+
+        Problems: the model's first line (the enriched summary), used for rule
+        alerts always and for every other alert when `brief_title_clause` is
+        enabled, at or above `brief_title_min_confidence`.
+        Recoveries: the model's recovery line when it is a real summary (not a
+        bare `Resolved.`); the raw issue is the build_envelope fallback."""
         try:
             if not isinstance(alert, dict):
                 return {}
+            sev = str(severity or "unknown").lower()
             clause = ""
-            if (confidence is not None and confidence >= _TITLE_CLAUSE_MIN_CONFIDENCE
-                    and disposition(severity or "unknown") == "problem"):
+            if sev == "ok":
                 for line in str(enrichment or "").splitlines():
                     if line.strip():
                         clause = line.strip()
                         break
+                clause = re.sub(
+                    r"(?i)^resolved(?:\s+at\s+\d{1,2}:\d{2})?\s*[;:.-]*\s*",
+                    "", clause).strip()
+                if clause and (_brief_low_value(clause) or _brief_bare_resolved(clause)):
+                    clause = ""
+            else:
+                conf = 0.0 if confidence is None else confidence
+                is_rule = alert.get("service_role") == "rule"
+                if (conf >= self.brief_title_min_confidence
+                        and disposition(severity or "unknown") == "problem"
+                        and (is_rule or self.brief_title_clause)):
+                    for line in str(enrichment or "").splitlines():
+                        if line.strip():
+                            clause = line.strip()
+                            break
             kwargs = {"title_clause": clause,
                       "threshold": str(alert.get("threshold") or "")}
             if alert.get("service_role") == "rule":

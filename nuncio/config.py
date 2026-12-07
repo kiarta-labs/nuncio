@@ -107,6 +107,7 @@ _SCHEMA = {
     "NUNCIO_APPRISE_TEMPLATE": ("false", str),  # send group/subtitle/click/id
     "NUNCIO_BRIEF_TITLE_CLAUSE": ("false", str),  # generic brief title: append the model's issue clause
     "NUNCIO_BRIEF_DETAIL": ("off", str),  # brief body: off|summary|issue|both
+    "NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE": (0.5, float),
     "NUNCIO_TIER_DEFAULT": ("", str),
     "NUNCIO_TIER_RECOVERY": ("", str),
     "NUNCIO_TIER_CHANNELS": ("", str),          # JSON {tier: [channel, ...]}
@@ -366,6 +367,10 @@ UI_EDITABLE = {
                                  allowed=("off", "summary", "issue", "both"), group="delivery",
                                  label="Brief body detail",
                                  help="What precedes the model's Likely/Next lines in the plain-text brief: off (legacy), summary (the model's first line), issue (the raw alert's first line), or both. Off by default."),
+    "NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE": _spec("NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE", category="config",
+                                               type="float", min=0.0, max=1.0, group="delivery",
+                                               label="Brief title minimum confidence",
+                                               help="Minimum model confidence for the brief title's issue clause; 0.0 uses the model summary even on the text rung (no confidence)."),
     "NUNCIO_EMAIL_SMTP_HOST": _spec("NUNCIO_EMAIL_SMTP_HOST", category="live", type="str", group="delivery",
                                     label="Email SMTP host"),
     "NUNCIO_EMAIL_SMTP_PORT": _spec("NUNCIO_EMAIL_SMTP_PORT", category="live", type="int", min=1, max=65535,
@@ -1368,6 +1373,7 @@ class Settings:
         if self.brief_detail not in ("off", "summary", "issue", "both"):
             raise ConfigError(
                 f"NUNCIO_BRIEF_DETAIL={self.NUNCIO_BRIEF_DETAIL!r} must be off, summary, issue or both")
+        self.brief_title_min_confidence = min(1.0, max(0.0, float(self.NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE)))
         self.public_url = str(self.NUNCIO_PUBLIC_URL or "").strip().rstrip("/")
         if self.public_url and not self.public_url.lower().startswith(("http://", "https://")):
             raise ConfigError(f"NUNCIO_PUBLIC_URL={self.NUNCIO_PUBLIC_URL!r} must be an http(s) URL")
@@ -2496,6 +2502,7 @@ def build_app(settings=None, clock=None):
         enrich_format=settings.NUNCIO_ENRICH_FORMAT,
         brief_title_clause=settings.brief_title_clause,
         brief_detail=settings.brief_detail,
+        brief_title_min_confidence=settings.brief_title_min_confidence,
         depth=settings.NUNCIO_ENRICH_DEPTH, full_budget_s=settings.effective_full_budget_s,
         flap_threshold=settings.NUNCIO_FLAP_THRESHOLD,
         flap_window_s=settings.NUNCIO_FLAP_WINDOW_S,

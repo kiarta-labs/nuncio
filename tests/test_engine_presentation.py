@@ -214,9 +214,9 @@ def test_rule_title_no_clause_when_unsure(store):
     assert env.brief_title == "\U0001f7e1 web_1 \u2014 app-errors \u00d73"
 
 
-def test_rule_title_no_clause_on_recovery(store):
+def test_rule_title_uses_recovery_model_line(store):
     env = _run_rule(store, 0.9, severity="ok", state="resolved")
-    assert env.brief_title == "\u2705 web_1 \u2014 app-errors"
+    assert env.brief_title == "\u2705 web_1 \u2014 Reindex job failed three times"
 
 
 def test_raw_path_uses_rule_title_without_clause(store):
@@ -254,13 +254,46 @@ def test_non_rule_alert_title_keeps_legacy_when_unsure(store):
     assert d.sent[0].brief_title == "\u2757 web-1 \u2014 nginx"
 
 
-def test_non_rule_alert_title_keeps_legacy_on_recovery(store):
+def test_non_rule_alert_title_uses_recovery_clause_when_enabled(store):
     alert = dict(ALERT, severity="ok", state="resolved")
     eng, d = make(store, _StructLLM(_structured(0.9)), brief_title_clause=True)
     key = "grafana:abc/resolved/11"
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2705 web-1 \u2014 Reindex job failed three times"
+
+
+def test_non_rule_alert_title_keeps_legacy_on_recovery_when_disabled(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    eng, d = make(store, _StructLLM(_structured(0.9)), brief_title_clause=False)
+    key = "grafana:abc/resolved/12"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title == "\u2705 web-1 \u2014 nginx"
+
+
+def test_generic_problem_title_uses_model_summary_at_zero_confidence(store):
+    eng, d = make(store, LLM(GOOD), brief_title_clause=True,
+                  brief_title_min_confidence=0.0)
+    key = "grafana:abc/firing/15"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith(
+        "\u2757 web-1 \u2014 nginx on web-1 is timing out upstream")
+
+
+def test_generic_recovery_title_strips_resolved_preamble(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "issue": "Resolved at 12:21; 4th airtime saturation in 48h.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0)
+    key = "grafana:abc/resolved/16"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2705 web-1 \u2014 4th airtime saturation in 48h"
 
 
 def test_generic_brief_detail_both_includes_raw_issue(store):

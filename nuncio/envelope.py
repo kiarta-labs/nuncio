@@ -907,6 +907,16 @@ def _brief_same(a, b):
         return False
 
 
+def _brief_bare_resolved(text):
+    """True for a bare `Resolved.` / `Resolved at HH:MM.` line, which adds no
+    summary and should not replace the raw issue in a recovery title."""
+    try:
+        return bool(re.fullmatch(
+            r"(?i)resolved(?:\s+at\s+\d{1,2}:\d{2})?\.?", str(text or "").strip()))
+    except Exception:
+        return False
+
+
 def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off", raw_issue=""):
     """Link-free, Markdown-free brief body.
 
@@ -932,8 +942,7 @@ def build_brief_text_enriched(enrichment_text, severity="unknown", detail="off",
                 lines.append(f"Resolved: {_truncate(raw, _BRIEF_TEXT_MAX)}")
             if mode in ("summary", "both") and issue and not _brief_low_value(issue):
                 if not lines or not _brief_same(issue, raw):
-                    if not (lines and re.fullmatch(
-                            r"(?i)resolved(?:\s+at\s+\d{1,2}:\d{2})?\.?", issue.strip())):
+                    if not (lines and _brief_bare_resolved(issue)):
                         lines.append(_truncate(issue, _BRIEF_TEXT_MAX))
             if not lines:
                 match = re.search(r"resolved at (\d{1,2}:\d{2})", text, re.I)
