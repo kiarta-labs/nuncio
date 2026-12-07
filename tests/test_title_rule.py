@@ -178,6 +178,31 @@ def test_entity_dash_is_not_a_word_for_the_word_cap():
     assert t == f"{B} web-1 — nginx upstream is timing out"
 
 
+def test_phrase_cut_rejects_a_bare_fragment():
+    t = build_brief_title("ok", "web-1", "nginx",
+                          clause="Resolved after upstream timeout and worker exhaustion.",
+                          entity_first=False)
+    assert t.startswith(f"{OK} Resolved after upstream timeout")
+    assert "exhaustion" not in t
+    assert len(t) <= 42
+
+
+def test_phrase_cut_rejects_recovery_preamble_only():
+    t = build_brief_title("ok", "web-1", "nginx",
+                          clause="Resolved at 13:57 after upstream timeout and worker exhaustion.",
+                          entity_first=False)
+    assert t.startswith(f"{OK} Resolved at 13:57 after upstream")
+    assert len(t) <= 42
+
+
+def test_recovery_duration_title_keeps_time_and_duration():
+    t = build_brief_title("ok", "web-1", "nginx",
+                          clause="Recovered at 07:37 after about 7m of reset.",
+                          entity_first=False)
+    assert t.startswith(f"{OK} Recovered at 07:37 after about 7m")
+    assert len(t) <= 42
+
+
 def test_recurrence_only_matcher_accepts_subtitle_forms():
     assert _brief_recurrence_only("2nd in 48h")
     assert _brief_recurrence_only("3rd occurrence in 48h.")
