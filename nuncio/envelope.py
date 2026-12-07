@@ -907,6 +907,34 @@ def _clean_brief_line(text):
         return ""
 
 
+_GENERIC_RECOVERY_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "of", "in", "on", "over", "past", "last",
+    "this", "that", "it", "again", "once", "twice", "thrice", "several",
+    "multiple", "few", "some", "about", "around", "repeated", "repeating",
+    "recurring", "firing", "firings", "occurrence", "occurrences", "time",
+    "times", "retry", "retries", "attempt", "attempts", "reset", "m", "min",
+    "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours", "second",
+    "seconds", "s", "of", "later", "then",
+})
+
+
+def _brief_recovery_generic(text):
+    """True for a recovery summary that only says *that* it recovered
+    (`Resolved after repeated firing`, `Recovered after about 7m`) and never
+    names the issue: the raw issue is the useful title context."""
+    try:
+        first = re.split(r"[;,]", _clean_brief_line(text), maxsplit=1)[0].strip()
+        match = re.match(
+            r"(?i)^(?:resolved|recovered)(?:\s+at\s+\d{1,2}:\d{2})?"
+            r"\s+after\s+(.+)$", first)
+        if not match:
+            return False
+        words = re.findall(r"[a-z]+", match.group(1).lower())
+        return bool(words) and all(w in _GENERIC_RECOVERY_WORDS for w in words)
+    except Exception:
+        return False
+
+
 def _brief_capitalize(text):
     """Sentence-case a model-supplied clause without touching service names
     or known mixed-case product names."""
