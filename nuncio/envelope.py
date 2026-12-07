@@ -412,7 +412,7 @@ _ALERT_ID_MAX = 64
 _SUBTITLE_MAX = 80
 _BRIEF_MD_MAX = 600
 _BRIEF_MD_RAW_LINES = 3
-_BRIEF_TITLE_MAX = 60
+_BRIEF_TITLE_MAX = 42
 _BRIEF_TEXT_MAX = 240
 _BRIEF_SERVICE_MAX = 24
 _METRIC_MAX = 8
@@ -757,13 +757,29 @@ def format_metric(value):
         return ""
 
 
-def _rule_brief_title(sev, severity, service, value, rule_subject, clause, threshold):
+def _rule_brief_title(sev, severity, service, value, rule_subject, clause, threshold,
+                      entity_first=True):
     """Title for an alert whose `service` is a rule name (service_role ==
-    "rule"): `emoji subject — clause|rule-name metric`."""
+    "rule"): `emoji subject — clause|rule-name metric`, or the clause alone
+    when `entity_first` is false (the rule name stays in the group/body)."""
     name = short_service(service) or "alert"
+    clause = _CTRL_RE.sub("", str(clause or ""))
+    if not entity_first:
+        clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(f"{sev} ")))
+        if clause:
+            try:
+                if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
+                    clause = ""
+            except Exception:
+                pass
+        tail = clause or name
+        metric = "" if str(severity).lower() == "ok" else format_metric(value)
+        title = f"{sev} {tail}"
+        if metric:
+            title += f" {metric}"
+        return _truncate(title, _BRIEF_TITLE_MAX)
     head = rule_subject or name
     prefix = f"{sev} {head}"
-    clause = _CTRL_RE.sub("", str(clause or ""))
     clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(prefix)))
     if clause:
         try:
@@ -782,20 +798,19 @@ def _rule_brief_title(sev, severity, service, value, rule_subject, clause, thres
 
 
 def build_brief_title(severity, host, service, value="", entity="", summary="",
-                      rule=False, subject="", clause="", threshold=""):
-    """The one-line Bark title: emoji + fixed entity + the model's clause
-    (problem, confident) or the short service, plus the observed metric. No
-    recurrence/state/source/tier. Never raises.
+                      rule=False, subject="", clause="", threshold="", entity_first=True):
+    """The one-line Bark title: the model's summary, optionally prefixed with
+    the fixed entity. No recurrence/state/source/tier. Never raises.
 
     `rule=True` (the service field is a rule name, not a workload) selects
-    the rule title: the subject (unit or host) leads, then the clause or the
-    rule name. Every other alert keeps the fixed entity first and appends the
-    model's clause when one was supplied; with no clause it is byte-identical
-    to the legacy title."""
+    the rule title. `entity_first=False` drops the entity and uses the
+    summary alone, which is what fits the Bark preview; the entity stays in
+    the group/subtitle/body."""
     try:
         sev = _SEV_LABEL.get(severity, _SEV_LABEL["unknown"])
         if rule:
-            return _rule_brief_title(sev, severity, service, value, subject, clause, threshold)
+            return _rule_brief_title(sev, severity, service, value, subject, clause, threshold,
+                                     entity_first=entity_first)
         h, svc = split_entity(host, service)
         svc = short_service(svc)
         if not svc:
@@ -807,8 +822,25 @@ def build_brief_title(severity, host, service, value="", entity="", summary="",
             if not svc:
                 svc = _first_clause(str(summary or "")) or "alert"
         metric = "" if str(severity).lower() == "ok" else format_metric(value)
-        tail = ""
         clause = _CTRL_RE.sub("", str(clause or ""))
+        if not entity_first:
+            clause = _brief_clause(clause, max(0, _BRIEF_TITLE_MAX - len(f"{sev} ")))
+            try:
+                if set(_NUM_RE.findall(clause)) & set(_NUM_RE.findall(str(threshold or ""))):
+                    clause = ""
+            except Exception:
+                pass
+            tail = ""
+            if (clause and clause.lower() not in _LOW_VALUE_CLAUSES
+                    and clause.lower() != str(svc or "").lower()):
+                tail = clause
+            if not tail:
+                tail = svc or _first_clause(str(summary or "")) or "alert"
+            title = f"{sev} {tail}"
+            if metric:
+                title += f" {metric}"
+            return _truncate(title, _BRIEF_TITLE_MAX)
+        tail = ""
         if clause:
             fixed = h or svc
             prefix = f"{sev} {fixed} — " if fixed else f"{sev} "
