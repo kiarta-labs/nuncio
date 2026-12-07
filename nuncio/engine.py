@@ -221,6 +221,7 @@ class Engine:
                  assist=None, enrich_format="auto",
                  brief_title_clause=False, brief_detail="off",
                  brief_title_min_confidence=_TITLE_CLAUSE_MIN_CONFIDENCE,
+                 brief_title_entity=True,
                  depth="full", full_budget_s=60.0,
                  flap_threshold=0, flap_window_s=10800, flap_cooldown_s=3600,
                   metrics=None,
@@ -324,6 +325,10 @@ class Engine:
         # Minimum model confidence for the title clause. The homelab sets 0.0
         # so the model's summary is used even on the text rung (None -> 0.0).
         self.brief_title_min_confidence = float(brief_title_min_confidence)
+        # NUNCIO_BRIEF_TITLE_ENTITY: prefix the title with the fixed entity.
+        # Off = the model summary alone, which fits the Bark preview; the
+        # entity remains in the group/subtitle/body.
+        self.brief_title_entity = bool(brief_title_entity)
         # Phase B: NUNCIO_ENRICH_DEPTH ("full" default, "low" opt-out) +
         # NUNCIO_FULL_BUDGET_S (informational here -- the actual budget a
         # full-depth alert runs under is baked into the `Deadline` object
@@ -537,6 +542,7 @@ class Engine:
                                         self._spare_for(alert))[0],
                     entity, alert.get("host") or "", alert.get("service") or "")
                     if self.brief_detail != "off" else ""),
+                brief_title_entity=self.brief_title_entity,
                 **self._title_kwargs(alert, enrichment, severity, confidence),
             )
             if sections_red:

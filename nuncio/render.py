@@ -63,7 +63,7 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     sections_red=None, evidence_max_bytes=32000, entity=None, header=None,
                     tier="", display_tier="", state="", source="", group="", link="", alert_id="",
                     value="", email_max_bytes=100000, episode="", brief_detail="off",
-                    raw_issue="",
+                    raw_issue="", brief_title_entity=True,
                     title_rule=False, title_subject="", title_clause="",
                     threshold="") -> Envelope:
     """Build the one Envelope delivered for an alert.
@@ -118,7 +118,8 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
         brief_title=build_brief_title(
             severity, host, service, value=value, entity=entity, summary=summary,
             rule=bool(title_rule), subject=title_subject or "",
-            clause=title_clause, threshold=threshold or ""),
+            clause=title_clause, threshold=threshold or "",
+            entity_first=brief_title_entity),
         brief_subtitle=build_brief_subtitle(
             recurrence_text(recurrence_count, window_label)),
         brief_text=(build_brief_text_raw(red_raw, unavailable=True) if marker

@@ -205,7 +205,8 @@ def _run_rule(store, conf, **kw):
 
 def test_rule_title_clause_when_confident(store):
     env = _run_rule(store, 0.9)
-    assert env.brief_title == "\U0001f7e1 web_1 \u2014 Reindex job failed three times \u00d73"
+    assert env.brief_title.startswith("\U0001f7e1 web_1 \u2014 Reindex job failed three times")
+    assert len(env.brief_title) <= 42
     assert env.episode == "app-errors/syslog"
 
 
@@ -279,7 +280,8 @@ def test_generic_problem_title_uses_model_summary_at_zero_confidence(store):
     persist(store, key, ALERT, "raw")
     eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith(
-        "\u2757 web-1 \u2014 nginx on web-1 is timing out upstream")
+        "\u2757 web-1 \u2014 nginx on web-1 is timing out")
+    assert len(d.sent[0].brief_title) <= 42
 
 
 def test_generic_recovery_title_strips_resolved_preamble(store):
@@ -308,8 +310,18 @@ def test_generic_recovery_title_keeps_full_line_without_separator(store):
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
     assert d.sent[0].brief_title.startswith("\u2705 web-1 \u2014 Resolved at 07:37")
-    assert "timeout/worker-pool" in d.sent[0].brief_title
-    assert len(d.sent[0].brief_title) <= 60
+    assert len(d.sent[0].brief_title) <= 42
+
+
+def test_brief_title_entity_off_uses_summary_only(store):
+    eng, d = make(store, LLM(GOOD), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_title_entity=False)
+    key = "grafana:abc/firing/18"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith("\u2757 nginx on web-1 is timing out")
+    assert not d.sent[0].brief_title.startswith("\u2757 web-1")
+    assert len(d.sent[0].brief_title) <= 42
 
 
 def test_generic_brief_detail_both_includes_raw_issue(store):

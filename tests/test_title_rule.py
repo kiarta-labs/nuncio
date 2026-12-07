@@ -22,8 +22,9 @@ def title(alert, clause="", value="", threshold="", severity=None):
 
 def test_unit_clause_and_count():
     a = rule(unit="web_1")
-    assert title(a, clause="Reindex job failed three times", value="count=3") == \
-        f"{Y} web_1 \u2014 Reindex job failed three times \u00d73"
+    t = title(a, clause="Reindex job failed three times", value="count=3")
+    assert t.startswith(f"{Y} web_1 \u2014 Reindex job failed three times")
+    assert len(t) <= 42
 
 
 def test_unit_without_clause_uses_rule_name():
@@ -158,3 +159,22 @@ def test_non_rule_no_host_keeps_service():
 def test_non_rule_no_host_no_service_uses_alert_entity():
     assert build_brief_title("critical", "", "", clause="Disk full.") == \
         f"{B} alert \u2014 Disk full"
+
+
+def test_non_rule_entity_first_false_uses_summary_only():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="nginx upstream is timing out after three retries",
+                          entity_first=False)
+    assert t.startswith(f"{B} nginx upstream is timing out")
+    assert "web-1" not in t
+    assert len(t) <= 42
+
+
+def test_rule_entity_first_false_uses_summary_only():
+    t = build_brief_title("ok", "dotto", "hermes_channel_down",
+                          rule=True, subject="dotto",
+                          clause="Hermes channel recovery canary: the test channel is connected again.",
+                          entity_first=False)
+    assert t.startswith(f"{OK} Hermes channel recovery canary")
+    assert "dotto" not in t
+    assert len(t) <= 42
