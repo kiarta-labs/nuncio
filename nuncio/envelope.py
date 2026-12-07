@@ -900,6 +900,19 @@ def _clean_brief_line(text):
         return ""
 
 
+def _brief_weak_fragment(text):
+    """True for a phrase-cut candidate that says nothing useful: too short,
+    one word, or only recovery framing (`Resolved`, `Resolved at 13:57`)."""
+    try:
+        t = " ".join(str(text or "").split())
+        if re.fullmatch(
+                r"(?i)(?:resolved|recovered|ok|up)(?:\s+at\s+\d{1,2}:\d{2})?", t):
+            return True
+        return len(t) < 12 or len(t.split()) < 2
+    except Exception:
+        return True
+
+
 def _brief_clause(text, limit=80):
     try:
         text = _clean_brief_line(text)
@@ -909,17 +922,28 @@ def _brief_clause(text, limit=80):
             text = text[:min(cuts)]
         text = text.strip(" .;:,-")
         if len(text) > limit:
-            # Over budget: prefer a natural phrase boundary over a hard cut,
-            # taking the latest one that still fits (earliest loses detail).
+            # Over budget: prefer a natural phrase boundary over a hard cut.
+            # A boundary that leaves a bare fragment (`Resolved` from
+            # `Resolved after ...`) is rejected; take the latest usable one.
             cuts = [text.find(sep) for sep in (
                 " with ", " due to ", " caused by ", " because ", " after ", " while ",
+                " and ",
             )]
             cuts = [idx for idx in cuts if 0 < idx <= limit]
-            if cuts:
-                text = text[:max(cuts)].strip(" .;:,-")
+            picked = ""
+            for idx in sorted(cuts, reverse=True):
+                candidate = text[:idx].strip(" .;:,-")
+                if not _brief_weak_fragment(candidate):
+                    picked = candidate
+                    break
+            if picked:
+                text = picked
             else:
                 cut = text.rfind(" ", 0, limit)
-                text = text[:cut if cut > 0 else limit].rstrip() + "…"
+                text = text[:cut if cut > 0 else limit].rstrip()
+                text = re.sub(
+                    r"(?i)\s+(?:and|or|with|after|for|to|of|in|on|the|a|an)$", "", text)
+                text = text.rstrip() + "…"
         return text
     except Exception:
         return ""
