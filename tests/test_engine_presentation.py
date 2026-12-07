@@ -393,3 +393,19 @@ def test_generic_recovery_title_uses_raw_issue_when_body_detail_off(store):
     assert d.sent[0].brief_title.startswith(
         "\u2705 web-1 \u2014 Recovered: upstream timed out")
     assert d.sent[0].brief_text == "Resolved at 12:00."
+
+
+def test_generic_recovery_meta_summary_uses_raw_issue(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "issue": "Resolved after repeated firing, 6th occurrence in 48h.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_detail="off")
+    key = "grafana:abc/resolved/23"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith(
+        "\u2705 web-1 \u2014 Recovered: upstream timed out")
+    assert d.sent[0].brief_text == "Resolved."

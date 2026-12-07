@@ -38,7 +38,8 @@ from nuncio.envelope import (
     build_email_subject, build_email_text, build_headline, build_link,
     build_subtitle, group_for, make_alert_id, recurrence_text, summarize_raw,
     severity_to_notify_type, title_subject, _brief_bare_resolved, _brief_clause,
-    _brief_low_value, _brief_recurrence_only, _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
+    _brief_low_value, _brief_recovery_generic, _brief_recurrence_only,
+    _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
 )
 from nuncio.fingerprint import fingerprint as compute_fingerprint
 from nuncio.llm import LLMError
@@ -966,6 +967,10 @@ class Engine:
                 if clause and _brief_recurrence_only(clause):
                     # `3rd occurrence in 48h` is the subtitle, not a recovery
                     # summary; the raw issue (or the fixed entity) is context.
+                    clause = ""
+                if clause and _brief_recovery_generic(clause):
+                    # `Resolved after repeated firing` names no issue; the raw
+                    # issue is the useful context.
                     clause = ""
             else:
                 conf = 0.0 if confidence is None else confidence
