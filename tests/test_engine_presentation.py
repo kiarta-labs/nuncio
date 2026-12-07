@@ -296,6 +296,22 @@ def test_generic_recovery_title_strips_resolved_preamble(store):
     assert d.sent[0].brief_title == "\u2705 web-1 \u2014 4th airtime saturation in 48h"
 
 
+def test_generic_recovery_title_keeps_full_line_without_separator(store):
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "issue": "Resolved at 07:37 after timeout/worker-pool exhaustion.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0)
+    key = "grafana:abc/resolved/17"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title.startswith("\u2705 web-1 \u2014 Resolved at 07:37")
+    assert "timeout/worker-pool" in d.sent[0].brief_title
+    assert len(d.sent[0].brief_title) <= 60
+
+
 def test_generic_brief_detail_both_includes_raw_issue(store):
     eng, d = make(store, LLM(GOOD), brief_detail="both")
     key = "grafana:abc/firing/13"
