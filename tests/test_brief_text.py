@@ -101,6 +101,14 @@ def test_recovery_body_is_a_single_resolved_line():
     assert body == "Resolved at 01:20."
 
 
+def test_recovery_title_uses_raw_issue_when_body_detail_is_off():
+    env = build_envelope(
+        "Resolved.", "raw", severity="ok", host="web-1", service="nginx",
+        brief_detail="off", raw_issue="upstream timed out", title_recovery_raw=True)
+    assert env.brief_title.startswith("\u2705 web-1 \u2014 Recovered: upstream timed out")
+    assert env.brief_text == "Resolved."
+
+
 def test_body_falls_back_to_the_issue_when_no_action_lines_exist():
     body = build_brief_text_enriched(
         "GPU hot spot 106.7C; second firing in 48h.", severity="warning")
