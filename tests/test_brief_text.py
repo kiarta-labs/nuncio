@@ -107,6 +107,29 @@ def test_body_falls_back_to_the_issue_when_no_action_lines_exist():
     assert body == "GPU hot spot 106.7C."
 
 
+def test_body_strip_and_word_limit_are_configurable():
+    body = build_brief_text_enriched(
+        "[stream] GPU hot spot 106.7C with thermal throttling\n"
+        "Likely caused by inadequate cooling under heavy load\n"
+        "Next: check GPU fan/pump RPM",
+        severity="warning", detail="summary", max_words=5,
+        strip_before="[stream]")
+    assert body.splitlines()[0] == "GPU hot spot 106.7C with…"
+    assert body.splitlines()[1] == "Likely: inadequate cooling under heavy\u2026"
+    assert body.splitlines()[2] == "Next: check GPU fan/pump RPM."
+
+
+def test_raw_body_strip_and_word_limit_are_configurable():
+    body = build_brief_text_raw(
+        "[stream] GPU hot spot 106.7C with thermal throttling\nsecond line",
+        max_words=5, strip_before="[stream]")
+    assert body.splitlines() == [
+        "[enrichment unavailable]",
+        "GPU hot spot 106.7C with…",
+        "second line",
+    ]
+
+
 def test_raw_body_starts_with_the_plain_marker_and_two_lines():
     body = build_brief_text_raw(RAW)
     assert body.splitlines()[0] == "[enrichment unavailable]"

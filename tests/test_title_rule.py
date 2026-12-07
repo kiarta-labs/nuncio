@@ -3,6 +3,7 @@ problem appends the model's issue clause to the fixed entity; every other
 generic title stays byte-identical to the legacy composition."""
 from nuncio.envelope import (
     best_display_name, build_brief_title, format_metric, title_subject,
+    _brief_recurrence_only,
 )
 
 Y, G, B, OK = "\U0001f7e1", "\U0001f7e1", "\u2757", "\u2705"
@@ -141,9 +142,9 @@ def test_non_rule_control_chars_stripped():
     assert "\x07" not in t and "\x1b" not in t
 
 
-def test_non_rule_clause_truncated_to_60():
+def test_non_rule_clause_truncated_to_42():
     t = build_brief_title("critical", "web-1", "nginx", clause="x " * 80)
-    assert len(t) <= 60
+    assert len(t) <= 42
 
 
 def test_non_rule_clause_equal_to_service_dropped():
@@ -161,13 +162,26 @@ def test_non_rule_no_host_no_service_uses_alert_entity():
         f"{B} alert \u2014 Disk full"
 
 
-def test_non_rule_entity_first_false_uses_summary_only():
+def test_entity_first_false_uses_summary_only():
     t = build_brief_title("critical", "web-1", "nginx",
                           clause="nginx upstream is timing out after three retries",
                           entity_first=False)
     assert t.startswith(f"{B} nginx upstream is timing out")
     assert "web-1" not in t
     assert len(t) <= 42
+
+
+def test_entity_dash_is_not_a_word_for_the_word_cap():
+    t = build_brief_title("critical", "web-1", "nginx",
+                          clause="nginx upstream is timing out",
+                          max_chars=80, max_words=6)
+    assert t == f"{B} web-1 — nginx upstream is timing out"
+
+
+def test_recurrence_only_matcher_accepts_subtitle_forms():
+    assert _brief_recurrence_only("2nd in 48h")
+    assert _brief_recurrence_only("3rd occurrence in 48h.")
+    assert not _brief_recurrence_only("Recovered after the 2nd restart in 48h")
 
 
 def test_rule_entity_first_false_uses_summary_only():

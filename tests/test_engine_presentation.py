@@ -324,6 +324,46 @@ def test_brief_title_entity_off_uses_summary_only(store):
     assert len(d.sent[0].brief_title) <= 42
 
 
+def test_recovery_rejects_recurrence_only_summary(store):
+    """`3rd occurrence in 48h` is the subtitle, not a recovery summary; the
+    raw issue is the title context instead of repeating the subtitle."""
+    alert = dict(ALERT, severity="ok", state="resolved")
+    reply = _json.dumps({
+        "issue": "3rd occurrence in 48h.",
+        "likely_cause": "", "checks": [], "confidence": 0.9,
+    })
+    eng, d = make(store, _StructLLM(reply), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_detail="issue")
+    key = "grafana:abc/resolved/19"
+    persist(store, key, alert, "raw")
+    eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
+    title = d.sent[0].brief_title
+    assert "occurrence" not in title
+    assert title.startswith("\u2705 web-1 \u2014 Recovered: upstream timed out")
+    assert len(title) <= 42
+
+
+def test_brief_title_word_and_char_caps_are_configurable(store):
+    eng, d = make(store, LLM(GOOD), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_title_entity=False,
+                  brief_title_max_chars=80, brief_title_max_words=5)
+    key = "grafana:abc/firing/20"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 nginx on web-1 is timing\u2026"
+
+
+def test_brief_title_strip_before_and_after(store):
+    eng, d = make(store, LLM("[stream] " + GOOD), brief_title_clause=True,
+                  brief_title_min_confidence=0.0, brief_title_entity=False,
+                  brief_title_strip_before="[stream]",
+                  brief_title_strip_after=" upstream")
+    key = "grafana:abc/firing/21"
+    persist(store, key, ALERT, "raw")
+    eng.process(key, dict(ALERT), "raw", deadline=Deadline(45.0, clock=Clock()))
+    assert d.sent[0].brief_title == "\u2757 nginx on web-1 is timing out"
+
+
 def test_generic_brief_detail_both_includes_raw_issue(store):
     eng, d = make(store, LLM(GOOD), brief_detail="both")
     key = "grafana:abc/firing/13"
@@ -339,4 +379,5 @@ def test_generic_recovery_title_uses_raw_issue_when_detail_both(store):
     key = "grafana:abc/resolved/14"
     persist(store, key, alert, "raw")
     eng.process(key, alert, "raw", deadline=Deadline(45.0, clock=Clock()))
-    assert d.sent[0].brief_title.startswith("\u2705 web-1 \u2014 upstream timed out")
+    assert d.sent[0].brief_title.startswith(
+        "\u2705 web-1 \u2014 Recovered: upstream timed out")

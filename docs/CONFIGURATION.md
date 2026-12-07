@@ -119,6 +119,14 @@ A second, opposite-direction quirk: because the secrets-first pass runs before t
 | `NUNCIO_BRIEF_TITLE_CLAUSE` | `false` | Use the model's summary (the first enrichment line) as the brief title tail for problems and recoveries. Rule-role alerts always use it; generic alerts only when this is true. The raw issue is the fallback if the model line is bare/low-value. The title is capped at 42 chars (Bark-preview width, word boundary). A recovery's `Resolved at HH:MM` preamble is stripped only when a `;`/`:` follows; otherwise the full sentence is kept. Off by default. |
 | `NUNCIO_BRIEF_TITLE_ENTITY` | `true` | Prefix the brief title with the fixed entity (host/service/rule). `false` = the model summary alone, which fits the Bark preview; the entity stays in the group/subtitle/body. |
 | `NUNCIO_BRIEF_TITLE_MIN_CONFIDENCE` | `0.5` | Minimum model confidence for the title summary; `0.0` accepts the text rung (no confidence). The homelab uses `0.0`. |
+| `NUNCIO_BRIEF_TITLE_MAX_CHARS` | `42` | Character cap for the brief title (word boundary); `0` = no cap. The Bark preview is about 42 characters. |
+| `NUNCIO_BRIEF_TITLE_MAX_WORDS` | `0` | Word cap for the brief title, excluding the severity glyph; `0` = no cap. Applied after the strip literals. |
+| `NUNCIO_BRIEF_TITLE_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from the title summary before it is trimmed, e.g. a provider/source tag. |
+| `NUNCIO_BRIEF_TITLE_STRIP_AFTER` | `""` | Comma-separated literal suffixes (case-insensitive) removed from the title summary before it is trimmed. |
+| `NUNCIO_BRIEF_BODY_MAX_CHARS` | `240` | Character cap for the whole plain-text brief body; `0` = no cap. |
+| `NUNCIO_BRIEF_BODY_MAX_WORDS` | `0` | Per-line word cap for the brief body; `0` = no cap. Keeping the cap per line preserves `Likely:`/`Next:` rather than dropping a section. |
+| `NUNCIO_BRIEF_BODY_STRIP_BEFORE` | `""` | Comma-separated literal prefixes (case-insensitive) removed from each brief body line. |
+| `NUNCIO_BRIEF_BODY_STRIP_AFTER` | `""` | Comma-separated literal suffixes (case-insensitive) removed from each brief body line. |
 | `NUNCIO_BRIEF_DETAIL` | `off` | What precedes the model's `Likely:`/`Next:` lines in the plain-text brief: `off` (legacy), `summary` (the model's first line), `issue` (the raw alert's first line), or `both`. `issue` is the no-repeat choice when the title already carries the model summary. A recovery gets `Resolved: <issue>` plus the model's recovery line. Off by default. |
 | `NUNCIO_APPRISE_URL` | `""` | Apprise gateway notify URL (`/notify/<key>`, optionally `?tag=<tag>`). Don't embed credentials; use the two settings below. |
 | `NUNCIO_APPRISE_USER` | `""` | Apprise API login user, sent as HTTP Basic auth, for an API that requires a login. |

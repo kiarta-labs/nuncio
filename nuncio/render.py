@@ -6,9 +6,11 @@ the fallback ALWAYS carries the [enrichment unavailable] marker. These
 markers are part of the fail-safe invariant, not cosmetics.
 """
 from dataclasses import replace as _dc_replace
+import re
 
 from nuncio.envelope import (
-    Envelope, _EVIDENCE_LABELS, build_brief_md_enriched, build_brief_subtitle,
+    Envelope, _EVIDENCE_LABELS, _BRIEF_TEXT_MAX, _BRIEF_TITLE_MAX,
+    build_brief_md_enriched, build_brief_subtitle,
     build_brief_text_enriched, build_brief_text_raw, build_brief_title,
     build_detail_html, build_email_html, build_email_subject, build_email_text,
     build_headline, build_subtitle, recurrence_text, severity_to_notify_type,
@@ -64,6 +66,12 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
                     tier="", display_tier="", state="", source="", group="", link="", alert_id="",
                     value="", email_max_bytes=100000, episode="", brief_detail="off",
                     raw_issue="", brief_title_entity=True,
+                    brief_title_max_chars=_BRIEF_TITLE_MAX,
+                    brief_title_max_words=0,
+                    brief_title_strip_before="", brief_title_strip_after="",
+                    brief_body_max_chars=_BRIEF_TEXT_MAX,
+                    brief_body_max_words=0,
+                    brief_body_strip_before="", brief_body_strip_after="",
                     title_rule=False, title_subject="", title_clause="",
                     threshold="") -> Envelope:
     """Build the one Envelope delivered for an alert.
@@ -94,7 +102,12 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
     title_clause = title_clause or ""
     if (severity == "ok" and not title_clause
             and brief_detail in ("issue", "both") and raw_issue):
+        # A recovery for which the model gave no usable summary: frame the raw
+        # issue as recovered, or the bare issue reads as still firing.
         title_clause = raw_issue
+        if not re.search(r"(?i)\b(recover(?:y|ed|ing)?|resolved|restored|back)\b",
+                         title_clause[:48]):
+            title_clause = f"Recovered: {title_clause}"
     prefix = (RAW_FALLBACK_MARKER + "\n") if marker else ""
     detail = f"{prefix}{enrichment_text.rstrip()}\n\n--- Raw alert:\n{red_raw}"
     if header:
@@ -119,13 +132,23 @@ def build_envelope(enrichment_text, red_raw, severity="unknown", host="", servic
             severity, host, service, value=value, entity=entity, summary=summary,
             rule=bool(title_rule), subject=title_subject or "",
             clause=title_clause, threshold=threshold or "",
-            entity_first=brief_title_entity),
+            entity_first=brief_title_entity,
+            max_chars=brief_title_max_chars, max_words=brief_title_max_words,
+            strip_before=brief_title_strip_before,
+            strip_after=brief_title_strip_after),
         brief_subtitle=build_brief_subtitle(
             recurrence_text(recurrence_count, window_label)),
-        brief_text=(build_brief_text_raw(red_raw, unavailable=True) if marker
+        brief_text=(build_brief_text_raw(
+                        red_raw, unavailable=True,
+                        max_chars=brief_body_max_chars, max_words=brief_body_max_words,
+                        strip_before=brief_body_strip_before,
+                        strip_after=brief_body_strip_after) if marker
                     else build_brief_text_enriched(
                         enrichment_text, severity=severity, detail=brief_detail,
-                        raw_issue=raw_issue)),
+                        raw_issue=raw_issue,
+                        max_chars=brief_body_max_chars, max_words=brief_body_max_words,
+                        strip_before=brief_body_strip_before,
+                        strip_after=brief_body_strip_after)),
     )
     if detail_html is None:
         try:
